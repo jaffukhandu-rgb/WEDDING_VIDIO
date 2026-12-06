@@ -22,6 +22,31 @@ const BRIDGE = String.raw`
   const mediaToResume = new Set();
   let videoPlaybackObserved = false;
   let mutationObserver = null;
+  let timelineReady = false;
+  let timelineStartedAt = 0;
+  let elapsedBeforePause = 0;
+  let lastPlaybackTime = "";
+
+  // Use the actual background video playhead when available. HTML-only
+  // invitations have a 30-second export window, but preview may keep playing.
+  function sendPlaybackTime() {
+    if (!timelineReady) return;
+    const video = document.querySelector('video[data-wedding-background]');
+    const elapsed = video
+      ? video.currentTime
+      : (elapsedBeforePause + (paused ? 0 : performance.now() - timelineStartedAt)) / 1000;
+    const duration = video ? video.duration : 30;
+    const elapsedSeconds = Number.isFinite(elapsed) ? Math.floor(Math.max(0, elapsed)) : null;
+    const durationSeconds = Number.isFinite(duration) && duration > 0
+      ? Math.floor(duration) : null;
+    const mode = video ? "video" : "html";
+    const signature = [mode, elapsedSeconds, durationSeconds].join(":");
+    if (signature === lastPlaybackTime) return;
+    lastPlaybackTime = signature;
+    window.parent.postMessage({
+      channel: CHANNEL, kind: "playback-time", mode, elapsedSeconds, durationSeconds
+    }, "*");
+  }
 
   function schedule(task) {
     if (paused || !timers.has(task.id)) return;
@@ -124,6 +149,7 @@ const BRIDGE = String.raw`
 
   function pause() {
     if (paused) return;
+    if (timelineReady) elapsedBeforePause += performance.now() - timelineStartedAt;
     paused = true;
     for (const task of timers.values()) {
       if (task.handle !== null) {
@@ -151,6 +177,7 @@ const BRIDGE = String.raw`
   function play() {
     if (!paused) return;
     paused = false;
+    if (timelineReady) timelineStartedAt = performance.now();
     mutationObserver?.disconnect();
     mutationObserver = null;
     for (const animation of pausedAnimations) {
@@ -254,6 +281,7 @@ const BRIDGE = String.raw`
     else if (command === "play") play();
     else return;
     window.parent.postMessage({ channel: CHANNEL, state: paused ? "paused" : "playing" }, "*");
+    sendPlaybackTime();
   });
 
   window.addEventListener("load", () => {
@@ -270,7 +298,12 @@ const BRIDGE = String.raw`
       video.addEventListener("loadeddata", sendRuntimeReport);
       video.addEventListener("error", sendRuntimeReport);
     }
+    timelineStartedAt = performance.now();
+    timelineReady = true;
     window.parent.postMessage({ channel: CHANNEL, state: "ready" }, "*");
+    sendPlaybackTime();
+    // Keep the reporting timer independent of the template's paused timers.
+    nativeSetInterval(sendPlaybackTime, 200);
     nativeSetTimeout(sendRuntimeReport, 400);
   }, { once: true });
 })();
@@ -300,8 +333,34 @@ export function createPreviewController({
   let previewHtml = "";
   let state = "empty";
 
+  const playbackTime = document.createElement("p");
+  playbackTime.className = "preview-playback-status";
+  playbackTime.style.fontVariantNumeric = "tabular-nums";
+  playbackTime.style.fontWeight = "600";
+  playbackTime.textContent = "Elapsed --:-- · Duration --:--";
+  playbackStatus.insertAdjacentElement("beforebegin", playbackTime);
+
+  function formatTime(seconds) {
+    if (!Number.isSafeInteger(seconds) || seconds < 0) return "--:--";
+    return String(Math.floor(seconds / 60)).padStart(2, "0") + ":" +
+      String(seconds % 60).padStart(2, "0");
+  }
+
+  function showPlaybackTime(data) {
+    if (state !== "playing" && state !== "paused") return;
+    if (data.mode !== "video" && data.mode !== "html") return;
+    const elapsed = formatTime(data.elapsedSeconds);
+    const duration = formatTime(data.durationSeconds);
+    playbackTime.textContent = data.mode === "video"
+      ? "Position " + elapsed + " · Duration " + duration
+      : "Elapsed " + elapsed + " · Export duration " + duration;
+  }
+
   function showState(nextState) {
     state = nextState;
+    if (nextState === "empty" || nextState === "loading") {
+      playbackTime.textContent = "Elapsed --:-- · Duration --:--";
+    }
     const ready = nextState === "playing" || nextState === "paused";
     playButton.disabled = !ready;
     pauseButton.disabled = nextState !== "playing";
@@ -344,6 +403,10 @@ export function createPreviewController({
   window.addEventListener("message", event => {
     if (!iframe || event.source !== iframe.contentWindow) return;
     if (event.data?.channel !== CHANNEL) return;
+    if (event.data.kind === "playback-time") {
+      showPlaybackTime(event.data);
+      return;
+    }
     if (event.data.kind === "runtime-validation") {
       onRuntimeReport(event.data.data);
       return;
