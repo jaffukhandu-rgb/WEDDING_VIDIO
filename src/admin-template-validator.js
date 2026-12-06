@@ -147,7 +147,9 @@ export function validateRuntimeReport(runtime, expectedScenes) {
       detail: 'The invitation text cannot fit within the detected area at the minimum readable scale. Shorten the copy or choose a different layout.'
     };
   }
-  if (!runtime.started) {
+  // Video-driven templates already passed the decoded/advancing MP4 checks above.
+  // They need not use the CSS .go class used by ordinary HTML animations.
+  if (!runtime.videoBackground && !runtime.started) {
     return {
       id: 'runtime', status: 'warning', title: 'Browser preview smoke test',
       detail: 'The page loaded, but playback start was not confirmed. Restart and inspect the preview.'
