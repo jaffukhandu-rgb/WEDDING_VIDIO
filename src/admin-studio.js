@@ -93,7 +93,9 @@ function renderValidation(){
       : 'Checklist complete for this session. MP4 export and template security still unverified.';
   validationNote.textContent=validationManual.checked
     ? 'Visual review acknowledged locally; MP4 export and publishing are handled separately.'
-    : 'Manual visual review remains pending. This checklist is not a security or MP4 certification.';
+    : validationDirty
+      ? 'Sample details changed. Click Run checks to prepare a fresh preview, then watch it before confirming visual review.'
+      : 'Manual visual review remains pending. This checklist is not a security or MP4 certification.';
   delivery?.refresh();
 }
 function resetValidation(){
@@ -105,18 +107,33 @@ function invalidatePreviewValidation(message='Sample details changed. Generate t
   validationManual.checked=false;delivery?.invalidate(message);renderValidation();
 }
 validationRun.addEventListener('click',()=>{
-  if(!lastAnalysis)return;
+  if(!lastAnalysis||analysisRunning)return;
   staticValidation=validateTemplateSource(source,lastAnalysis);
-  if(prepared&&!validationDirty)previewController.requestValidation();
+  if(!prepared||validationDirty){
+    // Reuse the existing validated preview submission path; never approve stale
+    // sample values or skip the runtime/manual review checks.
+    const submit=editor.querySelector('button[type=submit]');
+    renderValidation();
+    if(!submit||submit.disabled)return;
+    editor.requestSubmit(submit);
+    return;
+  }
+  previewController.requestValidation();
   renderValidation();
 });
 validationManual.addEventListener('change',renderValidation);
-editor.addEventListener('input',()=>{
-  if(prepared)invalidatePreviewValidation();
-});
-editor.addEventListener('change',()=>{
-  if(prepared)invalidatePreviewValidation();
-});
+function invalidateEditedSample(event){
+  if(!prepared)return;
+  const target=event.target;
+  // Native audio playback controls and unrelated form interactions do not
+  // change the prepared invitation. File selection and real sample edits do.
+  if(target===musicUpload||target===defaultsMode||
+      (fields.contains(target)&&target.matches('input, textarea'))){
+    invalidatePreviewValidation();
+  }
+}
+editor.addEventListener('input',invalidateEditedSample);
+editor.addEventListener('change',invalidateEditedSample);
 
 // Expand the existing preview panel rather than moving/recreating its iframe.
 // Moving an iframe between DOM parents can reload it and restart the animation.
