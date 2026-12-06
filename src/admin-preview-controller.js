@@ -40,11 +40,18 @@ const BRIDGE = String.raw`
     const durationSeconds = Number.isFinite(duration) && duration > 0
       ? Math.floor(duration) : null;
     const mode = video ? "video" : "html";
-    const signature = [mode, elapsedSeconds, durationSeconds].join(":");
+    const mediaState = !video ? null
+      : video.error ? "error"
+      : paused ? "paused"
+      : video.readyState < 2 ? "loading"
+      : video.paused ? "waiting"
+      : video.readyState < 3 ? "buffering"
+      : "playing";
+    const signature = [mode, elapsedSeconds, durationSeconds, mediaState].join(":");
     if (signature === lastPlaybackTime) return;
     lastPlaybackTime = signature;
     window.parent.postMessage({
-      channel: CHANNEL, kind: "playback-time", mode, elapsedSeconds, durationSeconds
+      channel: CHANNEL, kind: "playback-time", mode, elapsedSeconds, durationSeconds, mediaState
     }, "*");
   }
 
@@ -278,7 +285,14 @@ const BRIDGE = String.raw`
     const command = event.data.command;
     if (command === "validate") { sendRuntimeReport(); return; }
     if (command === "pause") pause();
-    else if (command === "play") play();
+    else if (command === "play") {
+      play();
+      // A blocked or interrupted autoplay has no entry in mediaToResume.
+      const video = document.querySelector('video[data-wedding-background]');
+      if (video && video.paused && !video.error) {
+        nativeMediaPlay.call(video).catch(() => {});
+      }
+    }
     else return;
     window.parent.postMessage({ channel: CHANNEL, state: paused ? "paused" : "playing" }, "*");
     sendPlaybackTime();
@@ -297,6 +311,9 @@ const BRIDGE = String.raw`
       });
       video.addEventListener("loadeddata", sendRuntimeReport);
       video.addEventListener("error", sendRuntimeReport);
+      for (const name of ["loadedmetadata", "loadeddata", "playing", "waiting", "pause", "error"]) {
+        video.addEventListener(name, sendPlaybackTime);
+      }
     }
     timelineStartedAt = performance.now();
     timelineReady = true;
@@ -332,6 +349,7 @@ export function createPreviewController({
   let iframe = null;
   let previewHtml = "";
   let state = "empty";
+  let mediaState = null;
 
   const playbackTime = document.createElement("p");
   playbackTime.className = "preview-playback-status";
@@ -354,24 +372,45 @@ export function createPreviewController({
     playbackTime.textContent = data.mode === "video"
       ? "Position " + elapsed + " · Duration " + duration
       : "Elapsed " + elapsed + " · Export duration " + duration;
+    const validMediaStates = ["error", "loading", "waiting", "buffering", "playing", "paused"];
+    mediaState = data.mode === "video" && validMediaStates.includes(data.mediaState)
+      ? data.mediaState : null;
+    renderPlaybackStatus();
   }
 
-  function showState(nextState) {
-    state = nextState;
-    if (nextState === "empty" || nextState === "loading") {
-      playbackTime.textContent = "Elapsed --:-- · Duration --:--";
-    }
-    const ready = nextState === "playing" || nextState === "paused";
-    playButton.disabled = !ready;
-    pauseButton.disabled = nextState !== "playing";
-    restartButton.disabled = !ready;
+  function renderPlaybackStatus() {
     const messages = {
       empty: "Preview controls become available after preparing a template.",
       loading: "Loading preview…",
       playing: "Playing invitation preview",
       paused: "Preview paused"
     };
-    playbackStatus.textContent = messages[nextState] ?? "Preview unavailable";
+    const mediaMessages = {
+      error: "Background MP4 could not load. Open the uploaded background video link to check the asset, or use Cloudinary recovery. Restart after recovery.",
+      loading: "Loading background MP4…",
+      waiting: "Background MP4 is ready. Click Play to start.",
+      buffering: "Buffering background MP4…",
+      playing: "Playing invitation preview",
+      paused: "Preview paused"
+    };
+    playbackStatus.textContent = (state === "playing" || state === "paused") && mediaState === "error"
+      ? mediaMessages.error
+      : state === "playing" && mediaState
+        ? mediaMessages[mediaState]
+        : messages[state] ?? "Preview unavailable";
+  }
+
+  function showState(nextState) {
+    state = nextState;
+    if (nextState === "empty" || nextState === "loading") {
+      playbackTime.textContent = "Elapsed --:-- · Duration --:--";
+      mediaState = null;
+    }
+    const ready = nextState === "playing" || nextState === "paused";
+    playButton.disabled = !ready;
+    pauseButton.disabled = nextState !== "playing";
+    restartButton.disabled = !ready;
+    renderPlaybackStatus();
   }
 
   function startMusic() {
