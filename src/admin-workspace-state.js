@@ -2,7 +2,7 @@ import { workspaceVersion, workspaceEdited, workspaceReplaced } from "./admin-wo
 import { deleteDraft, getDraft, saveDraft } from "./admin-draft-store.js";
 import { buildVideoInvitationSource, describeVideoTiming } from "./admin-video-html.js";
 import { analyzeVideoVisual } from "./video-visual-analyzer.js";
-import { findVideoBackground } from "./video-html-contract.js";
+import { findVideoBackground, isSupportedVideoDuration } from "./video-html-contract.js";
 import { isEquivalentRendererOrigin, normalizeTemplateTitle } from "./template-metadata.js";
 
 // Workspace handoff, mode clarity, published Video + HTML loading, and debounced
@@ -51,6 +51,7 @@ let pendingVideoUrl = null;
 let dirtyForAutosave = false;
 let autosaveTimer = null;
 let suppressAutosave = false;
+let relinkButton = null;
 
 function showMessage(message) {
   if (!notice || !noticeLabel) return;
@@ -80,6 +81,7 @@ function updateModeUi() {
   const bgId = videoBg?.id || pendingVideoId || null;
 
   resumeButton.hidden = !pendingVideoId || Boolean(currentSourceAndKind().html.trim());
+  if (relinkButton) relinkButton.hidden = !videoBg;
 
   if (modePill) {
     modePill.textContent = editId
@@ -653,6 +655,122 @@ if (OBJECT_ID.test(editId || "") && !draftId) {
   editKey?.addEventListener("keydown", event => {
     if (event.key === "Enter") { event.preventDefault(); void performLoadEdit(); }
   });
+}
+
+
+// Repair a stale video reference without regenerating the invitation.
+function resolveRelinkId(value) {
+  const text = value.trim();
+  if (UUID.test(text)) return text.toLowerCase();
+  const url = new URL(text, window.location.href);
+  if (url.username || url.password || url.hash) throw new Error("Invalid video link.");
+  const studio = url.origin === window.location.origin && url.pathname === "/admin.html";
+  const api = isEquivalentRendererOrigin(url.origin, new URL(API_ROOT).origin);
+  const id = studio ? url.searchParams.get("video")
+    : api && !url.search ? /^\/api\/video-backgrounds\/([^/]+)$/.exec(url.pathname)?.[1]
+      : null;
+  if (!UUID.test(id || "")) throw new Error("Paste a full video UUID, renderer video address, or the Cloudinary Use in Studio (New) link.");
+  return id.toLowerCase();
+}
+
+function relinkSource(html, id) {
+  const previous = findVideoBackground(html);
+  if (!previous || !UUID.test(id)) throw new Error("A valid existing Video + HTML source is required.");
+  const url = API_ROOT + "/api/video-backgrounds/" + id;
+  let changed = 0;
+  const updated = html.replace(/<video\b[^>]*>/gi, tag => {
+    if (!/\sdata-wedding-background\s*=/i.test(tag)) return tag;
+    const current = findVideoBackground(tag);
+    if (!current || current.id !== previous.id) throw new Error("Ambiguous background reference. Original draft kept.");
+    changed++;
+    return tag
+      .replace(/(\sdata-wedding-background\s*=\s*)(["'])([^"']+)\2/i,
+        (_match, prefix, quote) => prefix + quote + id + quote)
+      .replace(/(\ssrc\s*=\s*)(["'])([^"']+)\2/i,
+        (_match, prefix, quote) => prefix + quote + url + quote);
+  });
+  const background = findVideoBackground(updated);
+  if (changed !== 1 || background?.id !== id || background.url !== new URL(url).href) {
+    throw new Error("Could not safely replace exactly one background video. Original draft kept.");
+  }
+  return { html: updated, url };
+}
+
+function verifyReplacementVideo(url) {
+  return new Promise((resolve, reject) => {
+    const video = document.createElement("video");
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = "auto";
+    const timer = setTimeout(() => finish(new Error("Replacement MP4 took too long to load. Original draft kept.")), 15000);
+    function finish(error, duration) {
+      clearTimeout(timer);
+      video.onloadeddata = video.onerror = null;
+      video.removeAttribute("src");
+      video.load();
+      if (error) reject(error); else resolve(duration);
+    }
+    video.onloadeddata = () => {
+      if (!isSupportedVideoDuration(video.duration) || !video.videoWidth) {
+        finish(new Error("Replacement MP4 is not a supported 5–120-second video."));
+      } else finish(null, video.duration);
+    };
+    video.onerror = () => finish(new Error("Replacement video could not load. Check that this exact asset plays in Cloudinary."));
+    video.src = url;
+  });
+}
+
+async function relinkBackground() {
+  const original = currentSourceAndKind();
+  if (!original.videoBg || relinkButton.disabled) return;
+  const input = window.prompt("Right-click the correct video's Use in Studio (New) link in Cloudinary, copy its link address, and paste it here. You can also paste its video address or full UUID.");
+  if (!input?.trim()) return;
+  relinkButton.disabled = true;
+  try {
+    const id = resolveRelinkId(input);
+    const updated = relinkSource(original.html, id);
+    if (updated.html === original.html) throw new Error("This is already the linked background. Choose the available replacement video.");
+    const version = workspaceVersion();
+    showMessage("Checking the replacement background video…");
+    const duration = await verifyReplacementVideo(updated.url);
+    if (version !== workspaceVersion() || currentSourceAndKind().html !== original.html) {
+      throw new Error("Workspace changed during verification. No reference was replaced.");
+    }
+    if (!window.confirm("Replacement MP4 verified (" + duration.toFixed(1) + " seconds). Use this exact video in a new repaired local draft? Choose only the same footage; existing scene timings are unchanged. Temporary sample edits and uploads are not saved in drafts. Your original draft will be kept.")) {
+      showMessage("Relink cancelled. Original draft kept.");
+      return;
+    }
+    if (!flushAutosave()) return;
+    const ds = document.documentElement.dataset;
+    const draft = saveDraft({
+      title: workspaceTitle.value || titleInput.value || "Repaired invitation",
+      html: updated.html,
+      kind: "video",
+      mode: ds.editTemplateId ? "edit" : "video-new",
+      templateId: ds.editTemplateId || null,
+      templateRevision: ds.editTemplateRevision || null,
+      templateCategory: category.value || ds.editTemplateCategory || null,
+      masterDefaults: defaultsSource === original.html ? pendingDefaults : null,
+      videoBackgroundId: id,
+      videoBackgroundUrl: updated.url,
+      autoSaved: true
+    });
+    window.location.assign(window.location.pathname + "?draft=" + encodeURIComponent(draft.id));
+  } catch (error) {
+    showMessage(error instanceof Error ? error.message : "Unable to relink background. Original draft kept.");
+  } finally {
+    relinkButton.disabled = false;
+  }
+}
+
+if (bgBadge) {
+  relinkButton = document.createElement("button");
+  relinkButton.type = "button";
+  relinkButton.textContent = "Relink background";
+  relinkButton.title = "Connect existing HTML to an available replacement MP4 without regenerating its design";
+  relinkButton.hidden = true;
+  bgBadge.insertAdjacentElement("afterend", relinkButton);
+  relinkButton.addEventListener("click", () => { void relinkBackground(); });
 }
 
 updateModeUi();
