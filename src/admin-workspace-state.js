@@ -396,8 +396,31 @@ window.addEventListener("pagehide", flushAutosave);
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") flushAutosave();
 });
+// A failed autosave must not lock the admin out of the Drafts page needed
+// to recover storage space. Keep the current workspace open, with all edits.
+function navigateSidebar(event) {
+  if (event.defaultPrevented) return;
+  // Native modified clicks already preserve the current workspace tab.
+  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  if (flushAutosave()) return;
+
+  const link = event.currentTarget;
+  const originalTarget = link.getAttribute("target");
+  const originalRel = link.getAttribute("rel");
+  link.setAttribute("target", "_blank");
+  link.setAttribute("rel", "noopener noreferrer");
+  // Let the browser follow the native link in a new tab, then restore its
+  // attributes for subsequent navigation when autosave is available again.
+  setTimeout(() => {
+    if (originalTarget === null) link.removeAttribute("target");
+    else link.setAttribute("target", originalTarget);
+    if (originalRel === null) link.removeAttribute("rel");
+    else link.setAttribute("rel", originalRel);
+  }, 0);
+  showMessage("Draft could not be saved. Sidebar pages open in a new tab to keep your current workspace intact. Manage local drafts, then return here and save again.");
+}
 for (const link of document.querySelectorAll(".admin-sidebar nav a")) {
-  link.addEventListener("click", event => { if (!flushAutosave()) event.preventDefault(); });
+  link.addEventListener("click", navigateSidebar);
 }
 
 // Clear only the matching draft after a confirmed publish or update.
