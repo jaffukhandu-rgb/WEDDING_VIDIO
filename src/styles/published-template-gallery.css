@@ -204,7 +204,10 @@
 .customer-dialog::backdrop{background:rgba(10,7,16,.85)}
 .customer-dialog fieldset{min-width:0;border:0;padding:0;margin:14px 0}
 .customer-dialog fieldset legend{padding:0 0 8px;font-weight:600}
-.customer-dialog input,.customer-dialog textarea{box-sizing:border-box;width:100%;max-width:100%;padding:7px;font:inherit}
+.customer-dialog input,.customer-dialog textarea,.customer-dialog .published-guest-options select{box-sizing:border-box;width:100%;max-width:100%;padding:7px;font:inherit}
+.customer-dialog .published-guest-options{border:1px solid #665c4c;border-radius:10px;padding:12px;display:grid;gap:10px;margin:4px 0}
+.customer-dialog .published-guest-options>small{font-size:12px;color:#d8cbb5}
+.customer-dialog .published-guest-options select:focus-visible{outline:2px solid #f1ca89;outline-offset:3px}
 .customer-dialog audio{max-width:100%}
 .customer-dialog a[download]{padding:10px 14px;color:#ffe3ab;text-decoration:underline}
 .customer-dialog [hidden]{display:none}

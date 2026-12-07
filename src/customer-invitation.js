@@ -1,5 +1,6 @@
 // Shared contract for the browser preview and the renderer's published-source lookup.
 import { analyzeTemplate, prepareTemplate, GUEST_NAME_LIMIT, normalizeGuestName } from "./admin-engine.js";
+import { addGuestSticker, validateGuestStickerStyle } from "./guest-sticker.js";
 
 export const PHOTO_LIMIT = 3 * 1024 * 1024;
 export const photoKey = slot => slot.key === "photos" ? "photos:" + slot.index : slot.key;
@@ -67,12 +68,24 @@ export function validateCustomerPhoto(url) {
 export function prepareCustomerInvitation(source, details, photos, analysis = analyzeTemplate(source), replaceMusic = false) {
   if (!record(details) || !record(photos)) throw Error("Invalid invitation details.");
   const values = {};
+  const nativeGuest = analysis.fields.includes("guestName");
+  let guestName = "";
+  let stickerStyle = "tag";
   // A sample guest in the master must not leak into another customer's export.
-  if (analysis.fields.includes("guestName")) values.guestName = "";
+  if (nativeGuest) values.guestName = "";
   for (const [key, value] of Object.entries(details)) {
+    if (key === "guestName") {
+      guestName = normalizeGuestName(value);
+      if (nativeGuest) values.guestName = guestName;
+      continue;
+    }
+    if (key === "guestStickerStyle") {
+      stickerStyle = validateGuestStickerStyle(value);
+      continue;
+    }
     if (!analysis.fields.includes(key) || key === "photos") throw Error("Unsupported invitation field.");
     if (key !== "events") {
-      values[key] = key === "guestName" ? normalizeGuestName(value) : textValue(key, value, requiredField(key));
+      values[key] = textValue(key, value, requiredField(key));
       continue;
     }
     if (!Array.isArray(value) || value.length !== analysis.config.events.length) throw Error("Event count must match the invitation.");
@@ -100,5 +113,7 @@ export function prepareCustomerInvitation(source, details, photos, analysis = an
     } else values[slot.key] = url;
   }
   if (replaceMusic && Object.hasOwn(analysis.config, "music")) values.music = "";
-  return prepareTemplate(source, values, { preserveConfig: true, analysis });
+  const prepared = prepareTemplate(source, values, { preserveConfig: true, analysis });
+  // Templates with their own guest scene retain their original placement.
+  return nativeGuest ? prepared : addGuestSticker(prepared, guestName, stickerStyle);
 }

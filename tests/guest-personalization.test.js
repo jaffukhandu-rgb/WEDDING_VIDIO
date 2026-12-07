@@ -19,10 +19,15 @@ test("pilot opts into guest field and retains 30-second schedule", () => {
   assert.ok(diagnoseFieldBindings(pilot, analysis).bound.includes("guestName"));
   assert.equal(validateTemplateSource(pilot, analysis).find(check => check.id === "timeline").status, "pass");
 });
-test("legacy templates do not expose or accept guestName", () => {
+test("legacy templates keep their analyzer fields but accept a transient guest sticker", () => {
   assert.ok(!analyzeTemplate(legacy).fields.includes("guestName"));
-  assert.equal(preparedConfig(prepareCustomerInvitation(legacy, {partner1: "Sara"}, {})).partner1, "Sara");
-  assert.throws(() => prepareCustomerInvitation(legacy, {guestName: "Ali"}, {}));
+  const plain = prepareCustomerInvitation(legacy, {partner1: "Sara"}, {});
+  const withSticker = prepareCustomerInvitation(legacy, {partner1: "Sara", guestName: "Ali"}, {});
+  assert.equal(preparedConfig(plain).partner1, "Sara");
+  assert.equal(preparedConfig(withSticker).partner1, "Sara");
+  assert.ok(withSticker.includes('data-wedding-guest-sticker="v1"'));
+  assert.ok(withSticker.includes('"name":"Ali"'));
+  assert.equal(prepareCustomerInvitation(legacy, {partner1:"Sara", guestName:""}, {}), plain);
 });
 test("admin and customer preparation preserve name and details", () => {
   const name = "  O’Neil & परिवार  ";
@@ -50,4 +55,36 @@ test("safe filenames and legacy download name", () => {
   assert.equal(invitationDownloadName("O’Neil & परिवार"), "wedding-invitation-O-Neil-परिवार.mp4");
   assert.equal(invitationDownloadName("../CON"), "wedding-invitation-CON.mp4");
   assert.equal(invitationDownloadName(""), "personalized-invitation.mp4");
+});
+
+test("all three sticker styles preserve the original prepared invitation", () => {
+  const plain = prepareCustomerInvitation(legacy, {partner1: "Sara"}, {});
+  for (const style of ["tag","ribbon","label"]) {
+    const html = prepareCustomerInvitation(legacy, {partner1:"Sara",guestName:"O’Neil & परिवार",guestStickerStyle:style}, {});
+    const marker = /<script data-wedding-guest-sticker="v1">[\s\S]*?<\/script>/;
+    assert.ok(marker.test(html));
+    assert.equal(html.replace(marker,""),plain);
+    assert.ok(html.includes('"style":"' + style + '"'));
+    assert.ok(html.includes('text.textContent = guest.name;'));
+    assert.ok(!html.includes('O’Neil & परिवार'));
+  }
+});
+test("native guest templates never receive a duplicate overlay", () => {
+  const html = prepareCustomerInvitation(pilot, {guestName:"Ali",guestStickerStyle:"label"}, {});
+  assert.equal(preparedConfig(html).guestName,"Ali");
+  assert.ok(!html.includes('data-wedding-guest-sticker="v1"'));
+});
+test("invalid universal guest names and unknown style or field rejected", () => {
+  for (const details of [{guestName:"<script>"},{guestName:"x".repeat(81)},{guestName:123},
+    {guestStickerStyle:"unknown"},{guestStickerStyle:["tag"]},{guestName:"Ali",unknown:"x"}]) {
+    assert.throws(() => prepareCustomerInvitation(legacy,details,{}));
+  }
+});
+test("universal overlay retains video URL and adds no external dependencies", () => {
+  const video = '<video data-wedding-background="12345678-1234-1234-1234-123456789abc" src="http://127.0.0.1:4174/api/video-backgrounds/12345678-1234-1234-1234-123456789abc" muted autoplay playsinline></video>';
+  const source = legacy.replace('<main class="stage">','<main class="stage">'+video);
+  const plain = prepareCustomerInvitation(source,{},{}), personalized = prepareCustomerInvitation(source,{guestName:"Ali"},{});
+  assert.equal(personalized.replace(/<script data-wedding-guest-sticker="v1">[\s\S]*?<\/script>/,""),plain);
+  assert.ok(personalized.includes(video));
+  assert.ok(personalized.includes("video.currentTime"));
 });

@@ -50,10 +50,14 @@ function DownloadAction({ url, filename }) {
 }
 
 export function CustomerInvitationDialog({ template, analysis, apiRoot, close }) {
-  const [details, setDetails] = useState(() => Object.fromEntries(analysis.fields.filter(key => key !== "photos")
-    .map(key => [key, key === "events" ? analysis.config.events.map(event =>
-      Object.fromEntries(eventKeys(event).map(k => [k,event[k]]))) : key === "guestName" ? "" : analysis.config[key]])));
-  const supportsGuest = analysis.fields.includes("guestName");
+  const nativeGuest = analysis.fields.includes("guestName");
+  const [details, setDetails] = useState(() => ({
+    ...Object.fromEntries(analysis.fields.filter(key => key !== "photos" && key !== "guestName")
+      .map(key => [key, key === "events" ? analysis.config.events.map(event =>
+        Object.fromEntries(eventKeys(event).map(k => [k,event[k]]))) : analysis.config[key]])),
+    guestName: "",
+    ...(!nativeGuest ? { guestStickerStyle: "tag" } : {})
+  }));
   const [photos, setPhotos] = useState({});
   const [music, setMusic] = useState(null);
   const [preview, setPreview] = useState(null);
@@ -158,7 +162,7 @@ export function CustomerInvitationDialog({ template, analysis, apiRoot, close })
   }
 
   function personalizeNextGuest() {
-    if (!supportsGuest || busy || !download) return;
+    if (busy || !download) return;
     setDetails(previous => ({ ...previous, guestName: "" }));
     setPreview(null);
     setDownload("");
@@ -186,11 +190,25 @@ export function CustomerInvitationDialog({ template, analysis, apiRoot, close })
     <form hidden={Boolean(preview)} onSubmit={prepare}>
       <fieldset disabled={busy}><legend>Personalize your invitation</legend>
         <div className="published-photo-fields">
-          {Object.entries(details).filter(([key]) => key !== "events").map(([key,value]) =>
+          {Object.entries(details).filter(([key]) => !["events","guestName","guestStickerStyle"].includes(key)).map(([key,value]) =>
             <Detail key={key} name={key} value={value} change={v => editField(key,v)} />)}
           {details.events?.map((event,i) => <fieldset key={i}><legend>Event {i+1}</legend>
             {Object.entries(event).map(([key,value]) => <Detail key={key} event name={key} value={value}
               change={v => editField(key,v,i)} />)}</fieldset>)}
+          <fieldset className="published-guest-options">
+            <legend>Guest personalization (optional)</legend>
+            <Detail name="guestName" value={details.guestName} change={value => editField("guestName", value)} />
+            {!nativeGuest && details.guestName.trim() && <label className="published-photo-field">
+              <span>Opening sticker style</span>
+              <select value={details.guestStickerStyle} onChange={e => editField("guestStickerStyle", e.target.value)}>
+                <option value="tag">Gift tag</option>
+                <option value="ribbon">Ribbon</option>
+                <option value="label">Elegant label</option>
+              </select>
+              <small>Appears at the bottom of your invitation for the first 4 seconds.</small>
+            </label>}
+            <small>Leave the name blank for a standard invitation.</small>
+          </fieldset>
           {analysis.photoSlots.map(slot => <label key={photoKey(slot)} className="published-photo-field">{slot.label} (optional)
             <input type="file" accept="image/jpeg,image/png,image/webp" onChange={e => selectFile(e.target, slot)} /></label>)}
           <label className="published-photo-field">Soundtrack (optional, up to 8 MiB)
@@ -200,13 +218,13 @@ export function CustomerInvitationDialog({ template, analysis, apiRoot, close })
     </form>
     {preview && <><iframe title={"Invitation " + template.title} sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={preview.html} />
       {preview.audio && <audio controls autoPlay loop src={preview.audio} aria-label="Selected soundtrack" />}
-      <p>Check that every name and event fits before generating your MP4.</p>
+      <p>Check that every name and event fits before generating your MP4.{!nativeGuest && preview.details.guestName.trim() ? " Check the opening guest sticker does not cover important artwork." : ""}</p>
       <div className={"published-photo-actions" + (download ? " published-download-actions" : "")}>
         <button type="button" disabled={busy} onClick={() => { setPreview(null); setDownload(""); setError(""); }}>Edit details</button>
         {download ? <DownloadAction key={download} url={download} filename={invitationDownloadName(preview.details.guestName)} /> :
           <button type="button" disabled={busy} onClick={render}>{busy ? "Generating MP4…" : "Generate MP4"}</button>}
       </div>
-      {supportsGuest && download && <div className="published-photo-actions"><button type="button" disabled={busy} onClick={personalizeNextGuest}>Personalize for another guest</button></div>}
+      {download && <div className="published-photo-actions"><button type="button" disabled={busy} onClick={personalizeNextGuest}>Personalize for another guest</button></div>}
       </>}
     {progress && <p role="status">{progress}</p>}{error && <p role="alert" className="published-error">{error}</p>}
   </dialog>;
