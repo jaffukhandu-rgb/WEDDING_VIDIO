@@ -51,6 +51,22 @@ function matchesSoundtrackType(type, base64) {
     default: return false;
   }
 }
+// The page's JavaScript clock is virtualized during export. A real Node timer
+// must bound media operations so a stalled seek cannot hang until browser shutdown.
+async function withRenderDeadline(operation, milliseconds, message) {
+  let timer;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), milliseconds);
+      })
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 let rendering = false;
 let activeRenderProgress = null;
 const TOTAL_FRAMES = DURATION_SECONDS * FPS;
@@ -252,6 +268,8 @@ async function renderInvitation(req, res, html, customer, audio = req.body) {
   let ffmpegClosed;
   const encoderStopped = new AbortController();
   let renderTimeout;
+  let renderFailure = null;
+  let renderStage = "loading media";
   let renderDuration = DURATION_SECONDS;
   let totalFrames = TOTAL_FRAMES;
 
@@ -261,6 +279,11 @@ async function renderInvitation(req, res, html, customer, audio = req.body) {
   const stopLongRender = () => {
     if (browser) closeBrowser().catch(() => {});
     if (ffmpeg) ffmpeg.kill("SIGKILL");
+  };
+  const expireRender = () => {
+    renderFailure = "MP4 rendering exceeded its time limit during " + renderStage +
+      " (" + activeRenderProgress.frame + "/" + totalFrames + " frames).";
+    stopLongRender();
   };
   const disconnect = () => {
     if (res.writableFinished) return;
@@ -290,9 +313,16 @@ async function renderInvitation(req, res, html, customer, audio = req.body) {
     }
     initSignal.throwIfAborted();
     // Playwright owns launch cancellation and process cleanup on its native timeout.
+    renderStage = "starting Chromium";
     browser = await chromium.launch({ headless: true, timeout: Math.max(1, Math.min(30_000, deadline - Date.now())) });
     initSignal.throwIfAborted();
-    renderTimeout = setTimeout(stopLongRender, 10 * 60 * 1000);
+    browser.on("disconnected", () => {
+      if (!browserClosing && !disconnected.signal.aborted && !renderFailure) {
+        renderFailure = "Chromium disconnected unexpectedly during " + renderStage +
+          " (" + activeRenderProgress.frame + "/" + totalFrames + " frames). Check renderer process logs and available system memory.";
+      }
+    });
+    renderTimeout = setTimeout(expireRender, 10 * 60 * 1000);
     const page = await browser.newPage({
       viewport: { width: 540, height: 960 },
       deviceScaleFactor: 1,
@@ -301,6 +331,11 @@ async function renderInvitation(req, res, html, customer, audio = req.body) {
       serviceWorkers: "block",
     });
 
+    page.on("crash", () => {
+      if (!renderFailure) renderFailure = "Chromium rendering page crashed during " + renderStage +
+        " (" + activeRenderProgress.frame + "/" + totalFrames + " frames). Check available system memory.";
+    });
+    renderStage = "initializing invitation";
     // Virtual JS time plus explicit CSS animation seeking avoid wall-clock frame drift.
     // Install before loading the template so its own timers are virtualized.
     await page.clock.install();
@@ -326,6 +361,7 @@ async function renderInvitation(req, res, html, customer, audio = req.body) {
       if (document.fonts?.ready) await document.fonts.ready;
     });
     if (videoBackground) {
+      renderStage = "decoding background MP4";
       // Fail before encoding if Chromium cannot decode the uploaded MP4.
       await page.waitForFunction(() => {
         const video = document.querySelector("video[data-wedding-background]");
@@ -350,7 +386,7 @@ async function renderInvitation(req, res, html, customer, audio = req.body) {
         // 10-minute timeout for ordinary 30-second Via Code templates.
         const maxRenderMs = Math.min(20 * 60 * 1000,
           10 * 60 * 1000 + (renderDuration - DURATION_SECONDS) * 10000);
-        renderTimeout = setTimeout(stopLongRender, maxRenderMs);
+        renderTimeout = setTimeout(expireRender, maxRenderMs);
       }
     }
     // Advance slightly beyond document initialization, then pause virtual JS time.
@@ -397,6 +433,7 @@ async function renderInvitation(req, res, html, customer, audio = req.body) {
     ffmpeg.stderr.setEncoding("utf8");
     ffmpeg.stderr.on("data", (chunk) => { ffmpegError += chunk; });
 
+    renderStage = "rendering invitation frames";
     activeRenderProgress.phase = "rendering";
     activeRenderProgress.framesStartedAt = Date.now();
     let previousVirtualMs = 0;
@@ -418,10 +455,10 @@ async function renderInvitation(req, res, html, customer, audio = req.body) {
       if (videoBackground) {
         // Browser playback uses wall-clock time; export must decode the exact
         // requested video frame before taking each transparent-text composite.
-        await page.evaluate(async timeMs => {
+        await withRenderDeadline(page.evaluate(async timeMs => {
           const video = document.querySelector("video[data-wedding-background]");
           const target = Math.min(timeMs / 1000, Math.max(0, video.duration - 0.01));
-          if (Math.abs(video.currentTime - target) < 0.001 && video.readyState >= 2) return;
+          if (Math.abs(video.currentTime - target) < 0.001 && !video.seeking && video.readyState >= 2) return;
           await new Promise((resolve, reject) => {
             const cleanup = () => {
               video.removeEventListener("seeked", onSeeked);
@@ -431,21 +468,32 @@ async function renderInvitation(req, res, html, customer, audio = req.body) {
             const onError = () => { cleanup(); reject(new Error("Background MP4 decoding failed.")); };
             video.addEventListener("seeked", onSeeked, { once: true });
             video.addEventListener("error", onError, { once: true });
-            try { video.currentTime = target; } catch (error) { cleanup(); reject(error); }
+            try {
+              video.currentTime = target;
+              // An exact-position assignment may complete without a new seeked event.
+              if (!video.seeking && video.readyState >= 2 &&
+                  Math.abs(video.currentTime - target) < 0.001) {
+                cleanup();
+                resolve();
+              }
+            } catch (error) { cleanup(); reject(error); }
           });
-        }, virtualMs);
+        }, virtualMs), 30_000, "Background MP4 seek timed out at " +
+          (virtualMs / 1000).toFixed(2) + " seconds (frame " + (frame + 1) + "/" + totalFrames + ").");
       }
       const jpeg = await page.screenshot({ type: "jpeg", quality: 86, animations: "allow" });
       encoderStopped.signal.throwIfAborted();
       if (!ffmpeg.stdin.write(jpeg)) await once(ffmpeg.stdin, "drain", { signal: encoderStopped.signal });
       activeRenderProgress.frame = frame + 1;
     }
+    renderStage = "finishing FFmpeg encoding";
     activeRenderProgress.phase = "encoding";
     ffmpeg.stdin.end();
     const exitCode = await ffmpegClosed;
     ffmpeg = null;
     if (exitCode !== 0) throw new Error(ffmpegError || "FFmpeg could not encode the video.");
 
+    clearTimeout(renderTimeout);
     await closeBrowser();
     browser = null;
     activeRenderProgress.phase = "delivering";
@@ -467,10 +515,14 @@ async function renderInvitation(req, res, html, customer, audio = req.body) {
       ffmpeg.kill("SIGKILL");
       await ffmpegClosed;
     }
-    if (!customer) console.error("Wedding video render failed:", error);
+    if (!customer) console.error("Wedding video render failed:", {
+      stage: renderStage, frame: activeRenderProgress?.frame, totalFrames,
+      reason: renderFailure, error
+    });
     if (!res.headersSent && !res.destroyed) {
       res.status(500).json({
-        error: customer ? "Could not render the invitation. Check the media and retry." : error instanceof Error ? error.message : "Video rendering failed.",
+        error: customer ? "Could not render the invitation. Check the media and retry."
+          : renderFailure || (error instanceof Error ? error.message : "Video rendering failed."),
       });
     }
   } finally {
