@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Guest Personalization Pilot</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#11271f}
+body{display:grid;place-items:center}
+.stage{position:relative;width:min(100vw,56.25vh);aspect-ratio:9/16;overflow:hidden;container-type:inline-size;background:#19382b;color:#f7e8cc;font-family:Georgia,serif}
+.stage::before{content:"";position:absolute;inset:5%;border:1px solid #b99e70;pointer-events:none}
+.scene{position:absolute;inset:8%;display:grid;place-content:center;text-align:center;gap:3cqw;opacity:0;visibility:hidden;overflow-wrap:anywhere}
+.go .scene{animation:panel 10s linear both;animation-delay:calc(var(--i) * 10s)}
+@keyframes panel{0%{visibility:visible;opacity:0}5%,95%{visibility:visible;opacity:1}100%{visibility:hidden;opacity:0}}
+h1,h2,p{margin:0;font-weight:400}
+h1{font-size:11cqw;line-height:1.12}
+h2{font-size:8cqw;line-height:1.15}
+p{font-size:4.8cqw;line-height:1.4}
+.ornament{color:#d6b981;font-size:6cqw}
+.guest{font-size:8cqw;line-height:1.2;overflow-wrap:anywhere}
+.guest.long{font-size:5.7cqw}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main class="stage">
+<section class="scene" style="--i:0">
+<p class="ornament" aria-hidden="true">✦</p>
+<div id="guest-block" hidden><p>Dear</p><h2 class="guest" data-bind="guestName"></h2></div>
+<h2>You are cordially invited</h2>
+<p class="ornament" aria-hidden="true">✦</p>
+</section>
+<section class="scene" style="--i:1">
+<p>The wedding of</p><h1 data-bind="partner1"></h1><p>&amp;</p><h1 data-bind="partner2"></h1>
+</section>
+<section class="scene" style="--i:2">
+<h2>Save the date</h2><p data-bind="date"></p><p data-bind="venue"></p><p data-bind="message"></p>
+</section>
+</main>
+<script>
+const CONFIG = {
+  partner1: "Aisha",
+  partner2: "Zain",
+  date: "2027-01-12",
+  venue: "Wedding Hall",
+  message: "We look forward to celebrating with you.",
+  guestName: ""
+};
+document.querySelectorAll('[data-bind]').forEach(element => {
+  element.textContent = CONFIG[element.dataset.bind] || '';
+});
+const guest = CONFIG.guestName.trim();
+document.getElementById('guest-block').hidden = !guest;
+document.querySelector('.guest').classList.toggle('long', guest.length > 36);
+document.querySelector('.stage').classList.add('go');
+</script>
+</body>
+</html>

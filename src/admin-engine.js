@@ -1,7 +1,16 @@
 import { findVideoBackground } from "./video-html-contract.js";
 import { normalizeTemplateTitle } from "./template-metadata.js";
 // Contract v1: narrow, non-executing analysis for structured HTML templates.
-const FIELD_TYPES = Object.freeze({partner1:'text',partner2:'text',date:'date',time:'text',venue:'text',address:'text',message:'textarea',blessing:'text',photos:'images',music:'audio'});
+const FIELD_TYPES = Object.freeze({partner1:'text',partner2:'text',date:'date',time:'text',venue:'text',address:'text',message:'textarea',blessing:'text',guestName:'text',photos:'images',music:'audio'});
+// Optional, template-declared guest field. Never interpret a guest name as HTML.
+export const GUEST_NAME_LIMIT = 80;
+export function normalizeGuestName(value) {
+  if (typeof value !== 'string' || value.length > GUEST_NAME_LIMIT ||
+      /[<>\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(value)) {
+    throw new Error('Guest name must be plain text, up to '+GUEST_NAME_LIMIT+' characters.');
+  }
+  return value.trim();
+}
 const CONFIG_MARKER = /\bconst\s+CONFIG\s*=\s*\{/g;
 function closingBrace(source,start){
   let depth=0,quote='',escaped=false,comment='';
@@ -243,6 +252,7 @@ export function analyzeTemplate(html){
   const eventData=parseEvents(body);
   const eventFreeBody=eventData?body.slice(0,eventData.range.start)+body.slice(eventData.range.end+1):body;
   for(const key of Object.keys(FIELD_TYPES)){const value=readValue(eventFreeBody,key);if(value!==undefined)config[key]=value;}
+  if (Object.hasOwn(config,'guestName')) config.guestName=normalizeGuestName(config.guestName);
   // Page-turn book templates commonly expose a single CONFIG.photo.
   const singlePhoto=readValue(eventFreeBody,'photo');
   if(singlePhoto!==undefined)config.photo=singlePhoto;
@@ -359,7 +369,7 @@ export function updateTemplateSourceConfig(html,values){
   let body=html.slice(report.range.start+1,report.range.end);
   for(const key of Object.keys(FIELD_TYPES)){
     if(key==='photos'||key==='music'||!(key in values))continue;
-    const value=values[key];
+    const value=key==='guestName'?normalizeGuestName(values[key]):values[key];
     if(typeof value!=='string'||value.length>(key==='message'?1000:300))throw new Error('Invalid '+key+'.');
     if(['partner1','partner2','venue'].includes(key)&&!value.trim())throw new Error(key+' cannot be empty.');
     if(key==='date'&&!validDate(value))throw new Error('Invalid wedding date.');
@@ -394,7 +404,8 @@ export function prepareTemplate(html,values,{preserveConfig=false,analysis}={}){
   const report=analysis??analyzeTemplate(html),config={...report.config};
   for(const key of Object.keys(FIELD_TYPES)){
     if(!(key in values))continue;
-    const value=values[key];
+    if(key==='guestName'&&!Object.hasOwn(report.config,key))throw new Error('This template does not support guest personalization.');
+    const value=key==='guestName'?normalizeGuestName(values[key]):values[key];
     if(key==='photos'){
       if(!Array.isArray(value)||value.length>6||value.some(v=>typeof v!=='string'||v.length>8*1024*1024))throw new Error('Invalid photos.');
     }else if(typeof value!=='string'||value.length>(key==='message'?1000:300))throw new Error('Invalid '+key+'.');

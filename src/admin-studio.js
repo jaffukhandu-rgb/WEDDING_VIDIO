@@ -1,6 +1,6 @@
 import { workspaceVersion, workspaceEdited, allowWorkspaceChange } from "./admin-workspace-version.js";
 import { isSupportedHtmlFile } from './admin-engine.js';
-import {analyzeTemplate,diagnoseFieldBindings,prepareTemplate,updateTemplateSourceConfig} from './admin-engine.js';
+import {analyzeTemplate,diagnoseFieldBindings,prepareTemplate,updateTemplateSourceConfig,GUEST_NAME_LIMIT} from './admin-engine.js';
 import {findVideoBackground} from './video-html-contract.js';
 import {readVideoDesignBlock,replaceVideoDesignBlock} from './video-invitation-design.js';
 import {normalizeTemplateTitle} from './template-metadata.js';
@@ -212,7 +212,7 @@ function showProgress(percent,label){
   progressFill.style.width=percent+'%';progressLabel.textContent=percent+'% · '+label;
 }
 function nextPaint(){return new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));}
-const labels={partner1:'Partner 1 name',partner2:'Partner 2 name',date:'Wedding date',time:'Wedding time',venue:'Venue',address:'Address',message:'Invitation message',blessing:'Blessing (optional)'};
+const labels={partner1:'Partner 1 name',partner2:'Partner 2 name',date:'Wedding date',time:'Wedding time',venue:'Venue',address:'Address',message:'Invitation message',blessing:'Blessing (optional)',guestName:'Guest or family name (optional)'};
 function setStatus(message,type=''){status.textContent=message;status.className=type;}
 function makeField(key,value){
   const wrapper=document.createElement('div');
@@ -223,7 +223,8 @@ function makeField(key,value){
   input.name=key;input.id='field-'+key;label.htmlFor=input.id;
   if(key==='date')input.type='date';else if(key!=='message')input.type='text';
   if(['partner1','partner2','date','venue'].includes(key))input.required=true;
-  input.maxLength=key==='message'?1000:300;
+  input.maxLength=key==='guestName'?GUEST_NAME_LIMIT:key==='message'?1000:300;
+  if(key==='guestName')input.placeholder='Leave blank for a general invitation';
   input.value=value??'';
   wrapper.append(label,input);
   return wrapper;

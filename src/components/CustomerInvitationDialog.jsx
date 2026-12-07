@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { eventKeys, fieldLimit, PHOTO_LIMIT, photoKey, prepareCustomerInvitation, requiredField } from "../customer-invitation.js";
+import { eventKeys, fieldLimit, PHOTO_LIMIT, photoKey, prepareCustomerInvitation, requiredField, invitationDownloadName } from "../customer-invitation.js";
 
-const labels = { partner1: "First partner’s name", partner2: "Second partner’s name" };
+const labels = { partner1: "First partner’s name", partner2: "Second partner’s name", guestName: "Guest or family name (optional)" };
 const title = key => Object.hasOwn(labels, key) ? labels[key] : key[0].toUpperCase() + key.slice(1);
 const musicTypes = ["audio/mpeg","audio/mp3","audio/mp4","audio/x-m4a","audio/wav","audio/x-wav","audio/ogg","audio/aac","audio/webm"];
 function readMedia(file) {
@@ -17,15 +17,15 @@ function Detail({ name, value, change, event }) {
     required: requiredField(name) || (event && ["name","time"].includes(name)) };
   return <label className="published-photo-field"><span>{title(name)}</span>
     {name === "message" || name === "address" || name === "note"
-      ? <textarea {...props} rows={2} /> : <input {...props} type={name === "date" ? "date" : "text"} />}
+      ? <textarea {...props} rows={2} /> : <input {...props} type={name === "date" ? "date" : "text"} placeholder={name === "guestName" && !event ? "Leave blank for a general invitation" : undefined} />}
   </label>;
 }
 
-function DownloadAction({ url }) {
+function DownloadAction({ url, filename }) {
   const [done, setDone] = useState(false);
   return <div className="published-download-control">
     <a className={"published-download-action" + (done ? " is-done" : "")}
-      href={url} download="personalized-invitation.mp4"
+      href={url} download={filename}
       aria-label={done ? "Done — download MP4 again" : "Download MP4"}
       onClick={() => setDone(true)}>
       <span className="published-download-window" aria-hidden="true">
@@ -52,7 +52,8 @@ function DownloadAction({ url }) {
 export function CustomerInvitationDialog({ template, analysis, apiRoot, close }) {
   const [details, setDetails] = useState(() => Object.fromEntries(analysis.fields.filter(key => key !== "photos")
     .map(key => [key, key === "events" ? analysis.config.events.map(event =>
-      Object.fromEntries(eventKeys(event).map(k => [k,event[k]]))) : analysis.config[key]])));
+      Object.fromEntries(eventKeys(event).map(k => [k,event[k]]))) : key === "guestName" ? "" : analysis.config[key]])));
+  const supportsGuest = analysis.fields.includes("guestName");
   const [photos, setPhotos] = useState({});
   const [music, setMusic] = useState(null);
   const [preview, setPreview] = useState(null);
@@ -100,7 +101,7 @@ export function CustomerInvitationDialog({ template, analysis, apiRoot, close })
         try { await image.decode(); } catch { throw Error("Could not decode the selected photo."); }
       }
       const audio = music && await readMedia(music);
-      if (mounted.current) setPreview({ html, selected, audio });
+      if (mounted.current) setPreview({ html, selected, audio, details });
     } catch (err) { if (mounted.current) setError(err.message); }
     finally { if (mounted.current) setBusy(false); }
   }
@@ -139,7 +140,7 @@ export function CustomerInvitationDialog({ template, analysis, apiRoot, close })
     const timeout = setTimeout(() => controller.abort(), 22 * 60 * 1000);
     try {
       const response = await fetch(apiRoot + "/api/customer/render", { method: "POST", headers, signal: controller.signal,
-        body: JSON.stringify({ templateId: template.id, revision: template.revision, details, photos: preview.selected,
+        body: JSON.stringify({ templateId: template.id, revision: template.revision, details: preview.details, photos: preview.selected,
           ...(preview.audio ? { audioBase64: preview.audio.split(",")[1], audioMimeType: music.type } : {}) }) });
       if (!response.ok) {
         const body = await response.json().catch(() => null);
@@ -154,6 +155,14 @@ export function CustomerInvitationDialog({ template, analysis, apiRoot, close })
       clearInterval(timer); clearTimeout(timeout); controller.abort(); active.current = null;
       if (mounted.current) { setBusy(false); setProgress(""); }
     }
+  }
+
+  function personalizeNextGuest() {
+    if (!supportsGuest || busy || !download) return;
+    setDetails(previous => ({ ...previous, guestName: "" }));
+    setPreview(null);
+    setDownload("");
+    setError("");
   }
 
   function selectFile(input, slot) {
@@ -194,9 +203,11 @@ export function CustomerInvitationDialog({ template, analysis, apiRoot, close })
       <p>Check that every name and event fits before generating your MP4.</p>
       <div className={"published-photo-actions" + (download ? " published-download-actions" : "")}>
         <button type="button" disabled={busy} onClick={() => { setPreview(null); setDownload(""); setError(""); }}>Edit details</button>
-        {download ? <DownloadAction key={download} url={download} /> :
+        {download ? <DownloadAction key={download} url={download} filename={invitationDownloadName(preview.details.guestName)} /> :
           <button type="button" disabled={busy} onClick={render}>{busy ? "Generating MP4…" : "Generate MP4"}</button>}
-      </div></>}
+      </div>
+      {supportsGuest && download && <div className="published-photo-actions"><button type="button" disabled={busy} onClick={personalizeNextGuest}>Personalize for another guest</button></div>}
+      </>}
     {progress && <p role="status">{progress}</p>}{error && <p role="alert" className="published-error">{error}</p>}
   </dialog>;
 }

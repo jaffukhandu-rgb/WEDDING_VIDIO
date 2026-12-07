@@ -1,10 +1,16 @@
 // Shared contract for the browser preview and the renderer's published-source lookup.
-import { analyzeTemplate, prepareTemplate } from "./admin-engine.js";
+import { analyzeTemplate, prepareTemplate, GUEST_NAME_LIMIT, normalizeGuestName } from "./admin-engine.js";
 
 export const PHOTO_LIMIT = 3 * 1024 * 1024;
 export const photoKey = slot => slot.key === "photos" ? "photos:" + slot.index : slot.key;
 export const requiredField = key => ["partner1","partner2","date","venue"].includes(key);
-export const fieldLimit = key => key === "message" ? 1000 : 300;
+export const fieldLimit = key => key === "guestName" ? GUEST_NAME_LIMIT : key === "message" ? 1000 : 300;
+export function invitationDownloadName(guestName = "") {
+  // Safe, bounded filename; preserve international letters and numbers.
+  const safe = String(guestName).normalize("NFC")
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, 80).replace(/-+$/g, "");
+  return safe ? "wedding-invitation-" + safe + ".mp4" : "personalized-invitation.mp4";
+}
 export const eventKeys = event => Object.keys(event).filter(key => typeof event[key] === "string" && !["constructor","prototype","__proto__"].includes(key));
 
 function record(value) {
@@ -61,10 +67,12 @@ export function validateCustomerPhoto(url) {
 export function prepareCustomerInvitation(source, details, photos, analysis = analyzeTemplate(source), replaceMusic = false) {
   if (!record(details) || !record(photos)) throw Error("Invalid invitation details.");
   const values = {};
+  // A sample guest in the master must not leak into another customer's export.
+  if (analysis.fields.includes("guestName")) values.guestName = "";
   for (const [key, value] of Object.entries(details)) {
     if (!analysis.fields.includes(key) || key === "photos") throw Error("Unsupported invitation field.");
     if (key !== "events") {
-      values[key] = textValue(key, value, requiredField(key));
+      values[key] = key === "guestName" ? normalizeGuestName(value) : textValue(key, value, requiredField(key));
       continue;
     }
     if (!Array.isArray(value) || value.length !== analysis.config.events.length) throw Error("Event count must match the invitation.");
