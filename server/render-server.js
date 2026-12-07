@@ -8,11 +8,12 @@ import { spawn } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { once } from "node:events";
 import { requireAdmin, isAdminConfigured } from "./admin-access.js";
 import { templateRouter } from "./template-api.js";
 import { findVideoBackground, isVideoBackgroundMarkerPresent, isSupportedVideoDuration,
-  videoFrameCount, MIN_VIDEO_SECONDS, MAX_VIDEO_SECONDS } from "../src/video-html-contract.js";
+  videoFrameCount, MIN_VIDEO_SECONDS, MAX_VIDEO_SECONDS, rebaseLocalVideoBackground } from "../src/video-html-contract.js";
 import { videoBackgroundRouter, loadBackgroundBytes, backgroundByteRange, backgroundResponseHeaders } from "./video-backgrounds.js";
 import { getPublishedTemplate, isDatabaseConfigured } from "./template-store.js";
 import { geminiVideoAnalysisRouter } from "./gemini-video-analysis.js";
@@ -154,8 +155,9 @@ app.post("/api/customer/render", (req, res) => {
       let html;
       let audio = { audioBase64: body.audioBase64, audioMimeType: body.audioMimeType };
       try {
-        const analysis = analyzeTemplate(template.html);
-        html = prepareCustomerInvitation(template.html, body.details, body.photos, analysis, audio.audioBase64 !== undefined);
+        const source = rebaseLocalVideoBackground(template.html, process.env.PUBLIC_RENDER_ORIGIN);
+        const analysis = analyzeTemplate(source);
+        html = prepareCustomerInvitation(source, body.details, body.photos, analysis, audio.audioBase64 !== undefined);
         // Legacy masters can bind an embedded soundtrack through CONFIG.music.
         if (audio.audioBase64 === undefined && typeof analysis.config.music === "string") {
           const embedded = /^data:(audio\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/]+=*)$/i.exec(analysis.config.music);
@@ -533,6 +535,14 @@ async function renderInvitation(req, res, html, customer, audio = req.body) {
     rendering = false;
     activeRenderProgress = null;
   }
+}
+
+// The cloud deployment serves only Vite's built public files, never the repository.
+if (process.env.SERVE_FRONTEND === "1") {
+  app.use(express.static(fileURLToPath(new URL("../dist/", import.meta.url)), {
+    dotfiles: "deny",
+    index: "index.html"
+  }));
 }
 
 const server = app.listen(PORT, HOST, () => {

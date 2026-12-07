@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import express from "express";
 import { analyzeTemplate } from "../src/admin-engine.js";
 import { validateTemplateSource } from "../src/admin-template-validator.js";
-import { findVideoBackground, isVideoBackgroundMarkerPresent } from "../src/video-html-contract.js";
+import { findVideoBackground, isVideoBackgroundMarkerPresent, rebaseLocalVideoBackground } from "../src/video-html-contract.js";
 import { isValidDisplayName, normalizeTemplateTitle } from "../src/template-metadata.js";
 import { backgroundExists, deleteVideoBackgroundAsset } from "./video-backgrounds.js";
 import { requireAdmin } from "./admin-access.js";
@@ -68,7 +68,7 @@ export function templateRouter() {
           id: document._id.toString(),
           category: document.category,
           title: normalizeTemplateTitle(document.title, "Wedding invitation"),
-          html: document.html,
+          html: rebaseLocalVideoBackground(document.html, process.env.PUBLIC_RENDER_ORIGIN),
           revision: document.sourceHash || createHash("sha256").update(document.html).digest("hex"),
           fields: document.fields,
           config: document.config,
@@ -105,7 +105,7 @@ export function templateRouter() {
           title: normalizeTemplateTitle(template.title, "Wedding invitation"),
           titleCustomized: Boolean(template.titleCustomized),
           category: template.category, status: template.status,
-          html: template.html,
+          html: rebaseLocalVideoBackground(template.html, process.env.PUBLIC_RENDER_ORIGIN),
           revision: adminRevision(template),
           videoBackgroundId: template.videoBackgroundId || findVideoBackground(template.html)?.id || null
         }

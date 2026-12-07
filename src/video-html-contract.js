@@ -41,3 +41,25 @@ export function isVideoBackgroundMarkerPresent(html) {
   return typeof html === "string" &&
     /<video\b[^>]*\bdata-wedding-background\s*=/i.test(html);
 }
+
+
+// Rebase only a validated legacy loopback asset when serving a cloud preview.
+export function rebaseLocalVideoBackground(html, publicOrigin) {
+  if (typeof html !== "string" || !publicOrigin) return html;
+  let origin;
+  try {
+    const target = new URL(publicOrigin);
+    if (target.protocol !== "https:" || target.username || target.password ||
+        target.pathname !== "/" || target.search || target.hash) return html;
+    origin = target.origin;
+  } catch { return html; }
+  const local = new Set(["http://127.0.0.1:4174", "http://localhost:4174", "http://[::1]:4174"]);
+  return html.replace(/<video\b[^>]*>/gi, tag => {
+    const asset = findVideoBackground(tag);
+    if (!asset || !local.has(asset.origin)) return tag;
+    return tag.replace(/(\ssrc\s*=\s*)(["'])([^"']+)\2/i, (full, prefix, quote, value) => {
+      if (value !== asset.url) return full;
+      return prefix + quote + origin + "/api/video-backgrounds/" + asset.id + quote;
+    });
+  });
+}
