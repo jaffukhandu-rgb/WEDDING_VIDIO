@@ -39,6 +39,11 @@ test("Renderer authenticates before parsing and preserves JSON upload limits", a
     assert.equal((await post({ ...payload, templateId: { $ne: null } })).status, 400);
     assert.equal((await post(payload)).status, 503); // Valid contract reaches the disabled fixture database.
     assert.equal((await fetch(endpoint + "/progress", { headers })).status, 404);
+    assert.equal((await fetch(endpoint + "/result", { headers })).status, 404);
+    assert.equal((await fetch(endpoint + "/job", { method: "DELETE", headers })).status, 404);
+    assert.equal((await fetch(root + "/api/render/result/" + randomUUID())).status, 401);
+    assert.equal((await fetch(root + "/api/render/job/" + randomUUID(), { method: "DELETE" })).status, 401);
+    assert.equal((await post(payload, { ...headers, "X-Render-Mode": "job" })).status, 503);
   });
 
   const max = 32 * 1024 * 1024;
@@ -83,4 +88,39 @@ test("A timed-out render holds the slot until the original browser close settles
     await new Promise(resolve => setTimeout(resolve, 10));
   }
   assert.equal((await progress()).status, 404);
+});
+
+test("Detached admin render acknowledges promptly and preserves cleanup and private status", { timeout: 15000 }, async t => {
+  const key = randomUUID();
+  const child = spawn(process.execPath, [fileURLToPath(new URL("../tests/fixtures/delayed-browser-close.mjs", import.meta.url))], {
+    env: { ...process.env, RENDER_PORT: "0", RENDER_HOST: "127.0.0.1", ADMIN_API_KEY: key, MONGODB_URI: "" },
+    stdio: ["ignore", "pipe", "inherit", "ipc"]
+  });
+  const closed = once(child, "close");
+  t.after(async () => { child.kill(); await closed; });
+  const [line] = await once(createInterface({ input: child.stdout }), "line", { signal: AbortSignal.timeout(10000) });
+  const root = line.match(/http:\/\/127\.0\.0\.1:\d+/)[0];
+  const id = randomUUID();
+  const headers = { "Content-Type": "application/json", "X-Admin-Key": key, "X-Render-Job": id, "X-Render-Mode": "job" };
+  const start = () => fetch(root + "/api/render", { method: "POST", headers, body: JSON.stringify({ html: "<html></html>" }) });
+  const accepted = await start();
+  assert.equal(accepted.status, 202);
+  assert.equal((await accepted.json()).jobId, id);
+  assert.equal((await fetch(root + "/api/customer/render/progress", { headers })).status, 404);
+  assert.equal((await fetch(root + "/api/render/result/" + id)).status, 401);
+  assert.equal((await start()).status, 429);
+  let failed;
+  for (let attempt = 0; attempt < 150; attempt++) {
+    const status = await fetch(root + "/api/render/progress/" + id, { headers });
+    assert.equal(status.status, 200);
+    failed = await status.json();
+    if (failed.phase === "failed") break;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(failed.phase, "failed");
+  assert.equal((await start()).status, 429);
+  const released = once(child, "message");
+  child.send("finish closing");
+  const [result] = await released;
+  assert.equal(result.closeCalls, 1);
 });

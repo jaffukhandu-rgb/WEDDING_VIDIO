@@ -1,5 +1,6 @@
 import { workspaceVersion, workspaceDocument, allowWorkspaceChange } from "./admin-workspace-version.js";
 import { findVideoBackground } from "./video-html-contract.js";
+import { requestRenderResult } from "./render-job-client.js";
 
 // Admin delivery: MP4 generation and publication. No key or customer media is persisted.
 const API_ROOT = (import.meta.env.VITE_RENDER_API_URL || "http://127.0.0.1:4174").replace(/\/$/, "");
@@ -146,39 +147,24 @@ export function createAdminDelivery({ getState }) {
     showRenderProgress(0, "Preparing video renderer…");
     exportStatus.textContent = "Rendering at 540 × 960. Duration follows the source video. Keep this tab open.";
     updateButtons();
-    let progressTimer;
-    let polling = false;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(new Error("MP4 export timed out. Retry the export.")), 22 * 60 * 1000);
     try {
       const audio = await readMusicAsBase64(musicInput.files?.[0]);
       const jobId = crypto.randomUUID();
-      const pollProgress = async () => {
-        if (polling) return;
-        polling = true;
-        try {
-          const progressResponse = await fetch(API_ROOT + "/api/render/progress/" + jobId, {
-            headers: { "X-Admin-Key": keyValue() },
-            cache: "no-store", signal: controller.signal
-          });
-          if (!progressResponse.ok) return;
-          const progress = await progressResponse.json();
+      const response = await requestRenderResult({
+        apiRoot: API_ROOT, customer: false, signal: controller.signal,
+        headers: { "Content-Type": "application/json", "X-Admin-Key": keyValue(), "X-Render-Job": jobId },
+        body: JSON.stringify({ html: state.html, ...audio }),
+        onProgress: progress => {
           const percent = Math.min(99, Math.floor(100 * progress.frame / progress.totalFrames));
           const detail = progress.phase === "encoding" ? "Finishing video encoding…"
             : progress.phase === "delivering" ? "Preparing MP4 download…"
             : progress.phase === "rendering" ? "Rendered " + progress.frame + " / " + progress.totalFrames +
-              " frames" + (progress.remainingSeconds == null ? " · Estimating…" : formatRemaining(progress.remainingSeconds))
+              " frames" + (progress.remainingSeconds == null ? " · Estimating…" : " · " + formatRemaining(progress.remainingSeconds))
             : "Preparing video renderer…";
           showRenderProgress(percent, detail);
-        } catch {
-          // Temporary progress-poll errors must not interrupt video export.
-        } finally { polling = false; }
-      };
-      progressTimer = setInterval(() => { void pollProgress(); }, 900);
-      const response = await fetch(API_ROOT + "/api/render", {
-        method: "POST", signal: controller.signal,
-        headers: { "Content-Type": "application/json", "X-Admin-Key": keyValue(), "X-Render-Job": jobId },
-        body: JSON.stringify({ html: state.html, ...audio })
+        }
       });
       if (!response.ok) throw new Error(await readApiError(response, "MP4 rendering failed."));
       const reportedDuration = response.headers.get("X-Render-Duration");
@@ -226,7 +212,6 @@ export function createAdminDelivery({ getState }) {
     } catch (error) {
       exportStatus.textContent = error instanceof Error ? error.message : "Could not connect to the MP4 renderer.";
     } finally {
-      clearInterval(progressTimer);
       clearTimeout(timeout);
       controller.abort();
       loader.classList.add("hide");

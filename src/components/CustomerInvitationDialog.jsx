@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { eventKeys, fieldLimit, PHOTO_LIMIT, photoKey, prepareCustomerInvitation, requiredField, invitationDownloadName } from "../customer-invitation.js";
 
 import { DEFAULT_GUEST_STICKER_POSITION, validateGuestStickerPosition } from "../guest-sticker.js";
+import { requestRenderResult } from "../render-job-client.js";
 
 const labels = { partner1: "First partner’s name", partner2: "Second partner’s name", guestName: "Guest or family name (optional)" };
 const title = key => Object.hasOwn(labels, key) ? labels[key] : key[0].toUpperCase() + key.slice(1);
@@ -169,25 +170,17 @@ export function CustomerInvitationDialog({ template, analysis, apiRoot, close })
     active.current = controller;
     const headers = { "Content-Type": "application/json", "X-Render-Job": jobId };
     setBusy(true); setError(""); setProgress("Preparing your MP4…");
-    let polling = false;
-    const timer = setInterval(async () => {
-      if (polling || controller.signal.aborted) return;
-      polling = true;
-      try {
-        const response = await fetch(apiRoot + "/api/customer/render/progress", { headers, signal: controller.signal, cache: "no-store" });
-        if (response.ok) {
-          const p = await response.json();
+    const timeout = setTimeout(() => controller.abort(), 22 * 60 * 1000);
+    try {
+      const response = await requestRenderResult({
+        apiRoot, customer: true, headers, signal: controller.signal,
+        body: JSON.stringify({ templateId: template.id, revision: template.revision, details: preview.details, photos: preview.selected,
+          ...(preview.audio ? { audioBase64: preview.audio.split(",")[1], audioMimeType: music.type } : {}) }),
+        onProgress: p => {
           if (!controller.signal.aborted) setProgress(p.phase === "rendering"
             ? "Rendering " + Math.floor(100*p.frame/p.totalFrames) + "%" : title(p.phase) + "…");
         }
-      } catch { /* The POST owns the export result. */ }
-      finally { polling = false; }
-    }, 1200);
-    const timeout = setTimeout(() => controller.abort(), 22 * 60 * 1000);
-    try {
-      const response = await fetch(apiRoot + "/api/customer/render", { method: "POST", headers, signal: controller.signal,
-        body: JSON.stringify({ templateId: template.id, revision: template.revision, details: preview.details, photos: preview.selected,
-          ...(preview.audio ? { audioBase64: preview.audio.split(",")[1], audioMimeType: music.type } : {}) }) });
+      });
       if (!response.ok) {
         const body = await response.json().catch(() => null);
         throw Error(typeof body?.error === "string" && body.error.trim()
@@ -198,7 +191,7 @@ export function CustomerInvitationDialog({ template, analysis, apiRoot, close })
       if (mounted.current) setDownload(URL.createObjectURL(blob));
     } catch (err) { if (mounted.current) setError(controller.signal.aborted ? "Export timed out. Try again." : err.message); }
     finally {
-      clearInterval(timer); clearTimeout(timeout); controller.abort(); active.current = null;
+      clearTimeout(timeout); controller.abort(); active.current = null;
       if (mounted.current) { setBusy(false); setProgress(""); }
     }
   }

@@ -5,7 +5,8 @@ import { prepareCustomerInvitation } from "../src/customer-invitation.js";
 import { chromium } from "playwright";
 import ffmpegPath from "ffmpeg-static";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile, stat } from "node:fs/promises";
+import { RenderJobStore, validRenderJobId } from "./render-jobs.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -71,6 +72,8 @@ async function withRenderDeadline(operation, milliseconds, message) {
 
 let rendering = false;
 let activeRenderProgress = null;
+const renderJobs = new RenderJobStore();
+const MAX_RENDER_RESULT_BYTES = 128 * 1024 * 1024;
 const TOTAL_FRAMES = DURATION_SECONDS * FPS;
 
 app.disable("x-powered-by");
@@ -92,7 +95,7 @@ app.use((req, res, next) => {
     res.setHeader("Access-Control-Allow-Origin", publicBackground ? "*" : origin);
     if (!publicBackground) res.setHeader("Vary", "Origin");
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Admin-Key, X-Render-Job, Range, X-Video-Filename");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Admin-Key, X-Render-Job, Range, X-Video-Filename, X-Render-Mode");
     if (!publicBackground) res.setHeader("Access-Control-Expose-Headers", "X-Render-Duration");
   }
   if (req.method === "OPTIONS") return res.sendStatus(204);
@@ -180,11 +183,17 @@ app.post("/api/customer/render", (req, res) => {
   });
 });
 app.get("/api/customer/render/progress", (req, res) => {
+  const job = renderJobs.get(req.get("X-Render-Job"), true);
+  if (job) return sendJobProgress(res, job);
   if (!activeRenderProgress?.customer || activeRenderProgress.id !== req.get("X-Render-Job")) {
     return res.status(404).set("Cache-Control", "no-store").end();
   }
   return sendProgress(res);
 });
+app.get("/api/customer/render/result", (req, res) =>
+  sendJobResult(res, renderJobs.get(req.get("X-Render-Job"), true)));
+app.delete("/api/customer/render/job", (req, res) =>
+  cancelJob(res, renderJobs.get(req.get("X-Render-Job"), true)));
 app.use(express.json({ limit: "40mb", strict: true }));
 app.use("/api", templateRouter());
 app.use("/api", videoBackgroundRouter());
@@ -193,11 +202,71 @@ app.use("/api", geminiVideoAnalysisRouter());
 // Only the authenticated admin with the matching render job ID can check progress.
 app.get("/api/render/progress/:id", requireAdmin, (req, res) => {
   res.set("Cache-Control", "no-store");
-  if (!rendering || !activeRenderProgress || activeRenderProgress.id !== req.params.id) {
+  const job = renderJobs.get(req.params.id, false);
+  if (job) return sendJobProgress(res, job);
+  if (!rendering || !activeRenderProgress || activeRenderProgress.customer || activeRenderProgress.id !== req.params.id) {
     return res.status(404).json({ error: "Render progress is unavailable." });
   }
   return sendProgress(res);
 });
+
+app.get("/api/render/result/:id", requireAdmin, (req, res) =>
+  sendJobResult(res, renderJobs.get(req.params.id, false)));
+app.delete("/api/render/job/:id", requireAdmin, (req, res) =>
+  cancelJob(res, renderJobs.get(req.params.id, false)));
+
+function sendJobProgress(res, job) {
+  res.set("Cache-Control", "no-store");
+  if (job.state === "ready") {
+    return res.json({ phase: "ready", frame: job.result.totalFrames,
+      totalFrames: job.result.totalFrames, remainingSeconds: 0 });
+  }
+  if (job.state === "failed") return res.json({ phase: "failed", error: job.error });
+  renderJobs.touch(job);
+  if (job.canceled) return res.json({ phase: "failed", error: "Export canceled. Please retry." });
+  if (activeRenderProgress?.id !== job.id || activeRenderProgress.customer !== job.customer) {
+    return res.status(404).json({ error: "Render job is unavailable." });
+  }
+  return sendProgress(res);
+}
+
+function cancelJob(res, job) {
+  res.set("Cache-Control", "no-store");
+  if (!job) return res.sendStatus(404);
+  if (job.state === "running") renderJobs.cancel(job);
+  else if (!job.downloading) void renderJobs.remove(job);
+  return res.sendStatus(204);
+}
+
+function setMp4Headers(res, duration) {
+  res.set({
+    "Content-Type": "video/mp4",
+    "X-Render-Duration": String(duration),
+    "Content-Disposition": 'inline; filename="wedding-invitation.mp4"',
+    "Cache-Control": "no-store",
+  });
+}
+
+function sendJobResult(res, job) {
+  res.set("Cache-Control", "no-store");
+  if (!job || job.removing) return res.status(404).json({ error: "Render result expired or unavailable." });
+  if (job.state !== "ready" || job.downloading) {
+    return res.status(409).json({ error: "Render result is not ready for download." });
+  }
+  job.downloading = true;
+  // A completed download removes the temporary file; a broken download can
+  // be retried while the original five-minute retention window remains open.
+  setMp4Headers(res, job.result.duration);
+  res.sendFile(job.result.outputPath, { acceptRanges: false, cacheControl: false, lastModified: false }, error => {
+    job.downloading = false;
+    if (!error) void renderJobs.remove(job);
+    else if (!res.headersSent && !res.destroyed) {
+      res.removeHeader("Content-Disposition");
+      res.removeHeader("X-Render-Duration");
+      res.status(404).type("application/json").json({ error: "Render result unavailable. Generate again." });
+    }
+  });
+}
 
 function sendProgress(res) {
   res.set("Cache-Control", "no-store");
@@ -253,8 +322,15 @@ async function renderInvitation(req, res, html, customer, audio = req.body) {
     return res.status(500).json({ error: "FFmpeg is unavailable on this server." });
   }
 
-  rendering = true;
   const requestedJobId = req.get("X-Render-Job");
+  const detached = req.get("X-Render-Mode") === "job";
+  if (detached && !validRenderJobId(requestedJobId)) {
+    return res.status(400).json({ error: "A private render job ID is required." });
+  }
+  const job = detached ? renderJobs.create(requestedJobId, customer) : null;
+  if (detached && !job) return res.status(429).json({ error: "Render job capacity reached. Retry shortly." });
+
+  rendering = true;
   activeRenderProgress = {
     customer,
     id: typeof requestedJobId === "string" && /^[a-f0-9-]{36}$/i.test(requestedJobId)
@@ -288,13 +364,19 @@ async function renderInvitation(req, res, html, customer, audio = req.body) {
       " (" + activeRenderProgress.frame + "/" + totalFrames + " frames).";
     stopLongRender();
   };
-  const disconnect = () => {
-    if (res.writableFinished) return;
+  const cancelRender = () => {
     disconnected.abort();
     stopLongRender();
   };
-  if (customer) res.once("close", disconnect);
+  const disconnect = () => {
+    if (!res.writableFinished) cancelRender();
+  };
+  if (job) job.onCancel = cancelRender;
+  else if (customer) res.once("close", disconnect);
   try {
+    if (job) {
+      res.set("Cache-Control", "no-store").status(202).json({ jobId: job.id, phase: "preparing" });
+    }
     // A single in-memory MP4 is intercepted locally. No renderer network access is enabled.
     const initBudgetMs = 90_000;
     const deadline = Date.now() + initBudgetMs;
@@ -309,6 +391,7 @@ async function renderInvitation(req, res, html, customer, audio = req.body) {
     if (audioBase64) {
       const audioBuffer = Buffer.from(audioBase64, "base64");
       if (audioBuffer.length === 0 || audioBuffer.length > MAX_AUDIO_BYTES) {
+        if (job) throw new Error("Music files must be between 1 byte and 8 MB.");
         return res.status(413).json({ error: "Music files must be between 1 byte and 8 MB." });
       }
       audioPath = join(workDir, "invitation-music." + AUDIO_EXTENSIONS[audioMimeType]);
@@ -502,12 +585,20 @@ async function renderInvitation(req, res, html, customer, audio = req.body) {
     await closeBrowser();
     browser = null;
     activeRenderProgress.phase = "delivering";
-    res.set({
-      "Content-Type": "video/mp4",
-      "X-Render-Duration": String(renderDuration),
-      "Content-Disposition": 'inline; filename="wedding-invitation.mp4"',
-      "Cache-Control": "no-store",
-    });
+    if (job) {
+      disconnected.signal.throwIfAborted();
+      const info = await stat(outputPath);
+      if (info.size < 16 || info.size > MAX_RENDER_RESULT_BYTES) {
+        throw new Error("Rendered MP4 exceeds the supported download size or is incomplete.");
+      }
+      if (audioPath) await rm(audioPath, { force: true });
+      if (!renderJobs.ready(job, { outputPath, workDir, duration: renderDuration, totalFrames })) {
+        throw new Error("Export canceled.");
+      }
+      workDir = null; // Ownership transferred to the bounded job store.
+      return;
+    }
+    setMp4Headers(res, renderDuration);
     await new Promise((resolve, reject) => {
       res.sendFile(outputPath, (error) => {
         if (error) reject(error);
@@ -539,17 +630,18 @@ async function renderInvitation(req, res, html, customer, audio = req.body) {
       stage: renderStage, frame: activeRenderProgress?.frame, totalFrames,
       reason: renderFailure, error
     });
-    if (!res.headersSent && !res.destroyed) {
-      res.status(500).json({
-        error: customer ? "Could not render the invitation. Check the media and retry."
-          : renderFailure || (error instanceof Error ? error.message : "Video rendering failed."),
-      });
+    const message = customer ? "Could not render the invitation. Check the media and retry."
+      : renderFailure || (error instanceof Error ? error.message : "Video rendering failed.");
+    if (job) renderJobs.fail(job, job.canceled ? "Export canceled. Please retry." : message);
+    else if (!res.headersSent && !res.destroyed) {
+      res.status(500).json({ error: message });
     }
   } finally {
     res.off("close", disconnect);
     if (renderTimeout) clearTimeout(renderTimeout);
     if (browser) await closeBrowser().catch(() => {});
     if (workDir) await rm(workDir, { recursive: true, force: true }).catch(() => {});
+    if (job?.state === "running") renderJobs.fail(job, "Video rendering did not complete. Please retry.");
     rendering = false;
     activeRenderProgress = null;
   }
