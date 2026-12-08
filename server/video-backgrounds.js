@@ -8,7 +8,7 @@ import { GridFSBucket, MongoClient, ObjectId } from "mongodb";
 import { requireAdmin } from "./admin-access.js";
 import { isCloudinaryConfigured, uploadCloudinaryBackground, fetchCloudinaryBackground, listCloudinaryBackgrounds, destroyCloudinaryBackground } from "./cloudinary-background.js";
 import { countVideoTemplateReferences, listVideoTemplateLinks } from "./template-store.js";
-import { isValidDisplayName, normalizeAssetDisplayName } from "../src/template-metadata.js";
+import { isValidDisplayName, normalizeAssetDisplayName, normalizeVideoFilename, readVideoFilenameHeader } from "../src/template-metadata.js";
 
 export const MAX_BACKGROUND_BYTES = 32 * 1024 * 1024;
 const DATABASE = process.env.MONGODB_DB_NAME || "wedding_video_maker";
@@ -290,7 +290,7 @@ export function videoBackgroundRouter() {
       const cloudPage = provider === "cloud";
       const records = cloudPage
         ? await (await assetMetadata()).find({ ...filter, provider: "cloudinary", id: UUID })
-          .project({ id: 1, length: 1, displayName: 1, status: 1, createdAt: 1 }).sort({ _id: 1 }).limit(101).toArray()
+          .project({ id: 1, length: 1, displayName: 1, originalFilename: 1, status: 1, createdAt: 1 }).sort({ _id: 1 }).limit(101).toArray()
         : await (await videoBucket()).find({ ...filter, filename: UUID }).sort({ _id: 1 }).limit(101).toArray();
       const page = records.slice(0, 100);
       const nextCursor = records.length > 100 ? provider + ":" + page.at(-1)._id : cloudPage ? "grid:" : null;
@@ -303,6 +303,7 @@ export function videoBackgroundRouter() {
             id: item.id, provider: "cloudinary", bytes: item.length,
             uploadedAt: item.createdAt, status: item.status || "ready",
             displayName: normalizeAssetDisplayName(item.displayName, "") || null,
+            originalFilename: normalizeVideoFilename(item.originalFilename) || null,
             linkedTemplates
           };
         }),
@@ -312,6 +313,7 @@ export function videoBackgroundRouter() {
             id: item.filename, provider: "mongodb", bytes: item.length,
             uploadedAt: item.uploadDate, status: "ready",
             displayName: normalizeAssetDisplayName(item.metadata?.displayName, "") || null,
+            originalFilename: normalizeVideoFilename(item.metadata?.originalFilename) || null,
             linkedTemplates
           };
         })
@@ -430,6 +432,7 @@ export function videoBackgroundRouter() {
 
   async function storeUpload(req, res) {
     const data = req.body;
+    const originalFilename = readVideoFilenameHeader(req.get("X-Video-Filename"));
     if (!Buffer.isBuffer(data)) {
       return res.status(415).json({ error: "Choose an MP4 video (video/mp4)." });
     }
@@ -448,9 +451,18 @@ export function videoBackgroundRouter() {
         const previous = await metadata.findOne({ provider: "cloudinary", sha256,
           status: { $nin: ["uploading", "deleting"] } });
         if (previous) {
+          // A duplicate upload retains the established name and UUID. For legacy
+          // unnamed records, capture the first filename actually supplied by the admin.
+          if (originalFilename && !previous.originalFilename) {
+            await metadata.updateOne({ _id: previous._id, originalFilename: { $in: [null, ""] } },
+              { $set: { originalFilename } });
+          }
+          const saved = await metadata.findOne({ _id: previous._id }) || previous;
           res.set("Cache-Control", "no-store");
           return res.status(200).json({
-            id: previous.id, bytes: data.length, reused: true, provider: "cloudinary"
+            id: previous.id, bytes: data.length, reused: true, provider: "cloudinary",
+            originalFilename: normalizeVideoFilename(saved.originalFilename) || null,
+            displayName: normalizeAssetDisplayName(saved.displayName, "") || null
           });
         }
         const id = randomUUID();
@@ -458,6 +470,7 @@ export function videoBackgroundRouter() {
         // an upload even if the final MongoDB update fails.
         await metadata.insertOne({
           id, provider: "cloudinary", sha256, length: data.length,
+          ...(originalFilename ? { originalFilename } : {}),
           status: "uploading", createdAt: new Date()
         });
         let uploaded = false;
@@ -477,20 +490,33 @@ export function videoBackgroundRouter() {
           throw error;
         }
         res.set("Cache-Control", "no-store");
-        return res.status(201).json({ id, bytes: data.length, provider: "cloudinary" });
+        return res.status(201).json({ id, bytes: data.length, provider: "cloudinary", originalFilename: originalFilename || null });
       }
       const previous = await bucket.find({ "metadata.sha256": sha256 }).limit(1).toArray();
       if (previous.length) {
+        const existing = previous[0];
+        let saved = existing;
+        if (originalFilename && !existing.metadata?.originalFilename) {
+          const client = await connectionPromise;
+          const files = client.db(DATABASE).collection("invitation_video_backgrounds.files");
+          await files.updateOne({ _id: existing._id, "metadata.originalFilename": { $in: [null, ""] } },
+            { $set: { "metadata.originalFilename": originalFilename } });
+          saved = await files.findOne({ _id: existing._id }) || existing;
+        }
         res.set("Cache-Control", "no-store");
-        return res.status(200).json({ id: previous[0].filename, bytes: data.length, reused: true });
+        return res.status(200).json({
+          id: existing.filename, bytes: data.length, reused: true,
+          originalFilename: normalizeVideoFilename(saved.metadata?.originalFilename) || null,
+          displayName: normalizeAssetDisplayName(saved.metadata?.displayName, "") || null
+        });
       }
       const id = randomUUID();
       const upload = bucket.openUploadStream(id, {
-        metadata: { type: "video/mp4", sha256, uploadedAt: new Date() }
+        metadata: { type: "video/mp4", sha256, uploadedAt: new Date(), ...(originalFilename ? { originalFilename } : {}) }
       });
       await pipeline(Readable.from([data]), upload);
       res.set("Cache-Control", "no-store");
-      return res.status(201).json({ id, bytes: data.length, provider: "mongodb" });
+      return res.status(201).json({ id, bytes: data.length, provider: "mongodb", originalFilename: originalFilename || null });
     } catch (error) {
       console.error("Background upload failed:", error);
       return res.status(503).json({ error: "Video storage unavailable. Verify MongoDB and Cloudinary server configuration." });

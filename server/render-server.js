@@ -90,7 +90,7 @@ app.use((req, res, next) => {
     res.setHeader("Access-Control-Allow-Origin", publicBackground ? "*" : origin);
     if (!publicBackground) res.setHeader("Vary", "Origin");
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Admin-Key, X-Render-Job, Range");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Admin-Key, X-Render-Job, Range, X-Video-Filename");
     if (!publicBackground) res.setHeader("Access-Control-Expose-Headers", "X-Render-Duration");
   }
   if (req.method === "OPTIONS") return res.sendStatus(204);

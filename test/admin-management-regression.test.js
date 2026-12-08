@@ -6,7 +6,7 @@ import { readDrafts, saveDraft, getDraft, deleteDraft, findDraftsForVideo } from
 import { buildVideoInvitationSource, uploadWithProgress } from "../src/admin-video-html.js";
 import { analyzeTemplate, diagnoseFieldBindings, updateTemplateSourceConfig } from "../src/admin-engine.js";
 import { findVideoBackground } from "../src/video-html-contract.js";
-import { decodeHtmlEntities, isEquivalentRendererOrigin, normalizeTemplateTitle } from "../src/template-metadata.js";
+import { decodeHtmlEntities, isEquivalentRendererOrigin, normalizeTemplateTitle, normalizeVideoFilename, readVideoFilenameHeader, videoAssetName, chooseVideoStudioTitle, videoStudioLink } from "../src/template-metadata.js";
 import { templateRouter } from "../server/template-api.js";
 import { videoBackgroundRouter } from "../server/video-backgrounds.js";
 
@@ -74,16 +74,19 @@ test("Drafts are local only, update in place by ID, preserve legacy records and 
 test("Uploader reports actual transmitted bytes separately from server completion", async () => {
   const previous = globalThis.XMLHttpRequest;
   const progress = [];
+  const file = { name: "Rose & Gold – शादी.mp4" };
+  const headers = {};
   class MockXHR {
     upload = {};
     status = 201;
     responseText = JSON.stringify({ id: "12345678-1234-4234-9234-123456789abc", provider: "cloudinary" });
     open(method) { assert.equal(method, "POST"); }
     setRequestHeader(name, value) {
+      headers[name] = value;
       if (name === "X-Admin-Key") assert.equal(value, "test-private-key");
     }
     send(file) {
-      assert.equal(file, "sample.mp4");
+      assert.equal(file.name, "Rose & Gold – शादी.mp4");
       this.upload.onprogress({ lengthComputable: true, loaded: 25, total: 100 });
       this.upload.onprogress({ lengthComputable: true, loaded: 75, total: 100 });
       this.upload.onload();
@@ -92,9 +95,10 @@ test("Uploader reports actual transmitted bytes separately from server completio
   }
   globalThis.XMLHttpRequest = MockXHR;
   try {
-    const result = await uploadWithProgress("sample.mp4", "test-private-key",
+    const result = await uploadWithProgress(file, "test-private-key",
       (percentage, transferred) => progress.push([percentage, transferred]));
     assert.equal(result.provider, "cloudinary");
+    assert.equal(readVideoFilenameHeader(headers["X-Video-Filename"]), file.name);
     assert.deepEqual(progress, [[25, false], [75, false], [100, true]]);
   } finally {
     if (previous === undefined) delete globalThis.XMLHttpRequest;
@@ -278,4 +282,35 @@ test("Two writers using one legacy snapshot cannot both update metadata", async 
   assert.equal(second, null);
   assert.notEqual(adminRevision(first), adminRevision(legacy));
   assert.equal(record.sourceHash, legacy.sourceHash);
+});
+
+
+test("Asset filenames survive Unicode and URL encoding; custom labels take priority", () => {
+  const originalFilename = "Rose & Gold – शादी.mp4";
+  assert.equal(readVideoFilenameHeader(encodeURIComponent(originalFilename)), originalFilename);
+  assert.equal(normalizeVideoFilename("C:\\fakepath\\" + originalFilename), originalFilename);
+  assert.equal(readVideoFilenameHeader("%ZZ"), "");
+  assert.equal(readVideoFilenameHeader(undefined), "");
+  assert.equal(readVideoFilenameHeader("a".repeat(4097)), "");
+  const asset = { originalFilename, displayName: "Custom invitation" };
+  assert.equal(videoAssetName(asset), "Custom invitation");
+  assert.equal(videoAssetName({ originalFilename }), originalFilename);
+  assert.equal(chooseVideoStudioTitle("", asset), "Custom invitation");
+  assert.equal(chooseVideoStudioTitle("Admin entered title", asset), "Admin entered title");
+  assert.equal(chooseVideoStudioTitle("", {}), "Video Wedding Invitation");
+  const id = "12345678-1234-4234-9234-123456789abc";
+  const link = new URL(videoStudioLink(id, { originalFilename }), "https://example.test");
+  assert.equal(link.pathname, "/admin.html");
+  assert.equal(link.searchParams.get("video"), id);
+  assert.equal(link.searchParams.get("videoName"), originalFilename);
+  assert.equal(new URL(videoStudioLink(id, asset), "https://example.test").searchParams.get("videoName"), asset.displayName);
+  assert.equal(new URL(videoStudioLink(id, {}), "https://example.test").searchParams.has("videoName"), false);
+});
+
+test("Studio no longer uses the hardcoded Royal invitation title", () => {
+  const html = readFileSync(new URL("../admin.html", import.meta.url), "utf8");
+  const workspace = readFileSync(new URL("../src/admin-workspace-state.js", import.meta.url), "utf8");
+  assert.ok(!html.includes('value="Royal Wedding Film Invitation"'));
+  assert.ok(!workspace.includes('titleInput.value = "Royal Wedding Film Invitation"'));
+  assert.ok(workspace.includes('params.get("videoName")'));
 });

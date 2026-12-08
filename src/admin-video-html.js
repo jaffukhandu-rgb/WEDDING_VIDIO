@@ -1,6 +1,6 @@
 import { workspaceVersion, workspaceEdited, allowWorkspaceChange } from "./admin-workspace-version.js";
 import { findVideoBackground, isSupportedVideoDuration, MIN_VIDEO_SECONDS, MAX_VIDEO_SECONDS } from "./video-html-contract.js";
-import { isEquivalentRendererOrigin } from "./template-metadata.js";
+import { isEquivalentRendererOrigin, normalizeVideoFilename, chooseVideoStudioTitle, videoAssetName } from "./template-metadata.js";
 import { analyzeVideoVisual } from "./video-visual-analyzer.js";
 import { buildVideoDesignBlock, buildVideoDesignCss, readVideoDesignBlock, replaceVideoDesignBlock, normalizeDesignPrompt, applyExplicitDesignEdit } from "./video-invitation-design.js";
 import { createVideoGenerationProgress } from "./video-generation-progress.js";
@@ -477,6 +477,8 @@ export function uploadWithProgress(file, key, onProgress) {
     request.open("POST", API_ROOT + "/api/admin/video-backgrounds", true);
     request.setRequestHeader("Content-Type", "video/mp4");
     request.setRequestHeader("X-Admin-Key", key);
+    const originalFilename = normalizeVideoFilename(file?.name);
+    if (originalFilename) request.setRequestHeader("X-Video-Filename", encodeURIComponent(originalFilename));
     request.timeout = 180000;
     request.upload.onprogress = event => {
       if (event.lengthComputable && event.total > 0) {
@@ -674,7 +676,7 @@ export function initVideoHtmlTab() {
   function showGeneratedInvitation(result, visualAnalysis, designPrompt, assisted) {
     const url = API_ROOT + "/api/video-backgrounds/" + result.id;
     const workspaceTitleEl = document.querySelector("#workspace-template-title");
-    const chosenTitle = workspaceTitleEl?.value?.trim() || titleInput.value.trim() || "Video Wedding Invitation";
+    const chosenTitle = chooseVideoStudioTitle(workspaceTitleEl?.value?.trim() || titleInput.value.trim(), result);
     if (workspaceTitleEl && !workspaceTitleEl.value.trim()) workspaceTitleEl.value = chosenTitle;
     const source = buildVideoInvitationSource({
       id: result.id,
@@ -903,7 +905,7 @@ export function initVideoHtmlTab() {
       });
       ensureCurrent();
       if (document.dispatchEvent?.(new CustomEvent("wedding:background-uploaded", {
-        detail: { id: result.id }, cancelable: true
+        detail: { id: result.id, name: videoAssetName(result) || normalizeVideoFilename(file.name) }, cancelable: true
       })) === false) throw new Error("Could not save the uploaded background draft. Current invitation kept.");
       generationProgress.set("generate", "Generating and validating HTML");
       retrySession = session;
