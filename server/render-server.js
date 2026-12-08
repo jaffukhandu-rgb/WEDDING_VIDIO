@@ -23,6 +23,7 @@ const HOST = process.env.RENDER_HOST || "127.0.0.1";
 const PORT = Number(process.env.RENDER_PORT || 4174);
 const DURATION_SECONDS = 30;
 const FPS = 30;
+const LOW_MEMORY_RENDER = process.env.RENDER_LOW_MEMORY === "1";
 // Source templates remain limited to 1 MB; personalized photo data URLs may be much larger.
 const MAX_HTML_BYTES = 25 * 1024 * 1024;
 const MAX_AUDIO_BYTES = 8 * 1024 * 1024;
@@ -398,6 +399,7 @@ async function renderInvitation(req, res, html, customer, audio = req.body) {
 
     const ffmpegArgs = [
       "-hide_banner", "-loglevel", "error", "-y",
+      ...(LOW_MEMORY_RENDER ? ["-filter_threads", "1", "-threads", "1"] : []),
       "-f", "image2pipe", "-framerate", String(FPS), "-vcodec", "mjpeg", "-i", "pipe:0",
     ];
     if (audioPath) {
@@ -416,6 +418,7 @@ async function renderInvitation(req, res, html, customer, audio = req.body) {
     }
     ffmpegArgs.push(
       "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+      ...(LOW_MEMORY_RENDER ? ["-threads:v", "1"] : []),
       "-pix_fmt", "yuv420p", "-r", String(FPS), "-t", String(renderDuration),
       "-movflags", "+faststart", outputPath,
     );
@@ -516,6 +519,21 @@ async function renderInvitation(req, res, html, customer, audio = req.body) {
       ffmpeg.stdin.destroy();
       ffmpeg.kill("SIGKILL");
       await ffmpegClosed;
+    }
+    if (customer) {
+      // Fixed categories only: do not log invitation content, media URLs, or credentials.
+      const message = error instanceof Error ? error.message : "";
+      const code = error?.cause?.code || error?.code;
+      const kind = disconnected.signal.aborted ? "client-disconnected" :
+        /Chromium disconnected|page crashed|Target page, context or browser has been closed/i.test((renderFailure || "") + " " + message) ? "browser-disconnected" :
+        ["ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT", "ECONNRESET", "EAI_AGAIN", "UND_ERR_SOCKET"].includes(code) ? "network" :
+        /timed out|timeout|time limit/i.test((renderFailure || "") + " " + message) ? "timeout" :
+        /ffmpeg|EPIPE/i.test(message) ? "encoder" :
+        renderStage === "loading media" ? "media" : "other";
+      console.warn("Customer render failed", {
+        stage: renderStage, frame: activeRenderProgress?.frame, totalFrames, kind,
+        nodeRssMB: Math.round(process.memoryUsage().rss / 1024 / 1024)
+      });
     }
     if (!customer) console.error("Wedding video render failed:", {
       stage: renderStage, frame: activeRenderProgress?.frame, totalFrames,

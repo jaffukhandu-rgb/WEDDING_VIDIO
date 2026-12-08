@@ -4,6 +4,7 @@ import {
   cloudinaryPublicId,
   cloudinaryUploadSignature,
   cloudinaryDeliveryUrl,
+  fetchCloudinaryBackground,
   isCloudinaryConfigured,
   listCloudinaryBackgrounds,
   destroyCloudinaryBackground
@@ -104,6 +105,46 @@ test("Cloudinary video deletion is signed and requires provider acknowledgement"
       return { ok: true, json: async () => ({ result: "ok" }) };
     };
     assert.equal(await destroyCloudinaryBackground(id), "ok");
+  } finally {
+    globalThis.fetch = fetchBefore;
+    keys.forEach((key, index) => {
+      if (originals[index] === undefined) delete process.env[key];
+      else process.env[key] = originals[index];
+    });
+  }
+});
+
+test("Cloudinary delivery retries a transient connection failure once with the original deadline", async () => {
+  const keys = ["CLOUDINARY_CLOUD_NAME", "CLOUDINARY_API_KEY", "CLOUDINARY_API_SECRET"];
+  const originals = keys.map(key => process.env[key]);
+  const fetchBefore = globalThis.fetch;
+  try {
+    keys.forEach(key => { process.env[key] = "test-value"; });
+    const transient = Object.assign(new TypeError("fetch failed"), { cause: { code: "ETIMEDOUT" } });
+    const calls = [];
+    globalThis.fetch = async (url, options) => {
+      calls.push({ url, options });
+      if (calls.length === 1) throw transient;
+      return new Response(new Uint8Array(1024), { status: 206 });
+    };
+    const result = await fetchCloudinaryBackground(id, "bytes=0-1023");
+    assert.equal(result.status, 206);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].options.signal, calls[1].options.signal);
+    assert.equal(calls[1].options.headers.Range, "bytes=0-1023");
+    let attempts = 0;
+    globalThis.fetch = async () => { attempts++; throw transient; };
+    await assert.rejects(fetchCloudinaryBackground(id), error => error === transient);
+    assert.equal(attempts, 2);
+    attempts = 0;
+    const controller = new AbortController();
+    controller.abort();
+    await assert.rejects(fetchCloudinaryBackground(id, undefined, controller.signal));
+    assert.equal(attempts, 1);
+    attempts = 0;
+    globalThis.fetch = async () => { attempts++; return new Response(null, { status: 404 }); };
+    await assert.rejects(fetchCloudinaryBackground(id), /HTTP 404/);
+    assert.equal(attempts, 1);
   } finally {
     globalThis.fetch = fetchBefore;
     keys.forEach((key, index) => {

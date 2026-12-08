@@ -64,10 +64,20 @@ export async function fetchCloudinaryBackground(id, rangeHeader, signal) {
   const headers = {};
   if (rangeHeader) headers.Range = rangeHeader;
   const timeout = AbortSignal.timeout(60000);
-  const response = await fetch(cloudinaryDeliveryUrl(id), {
-    headers,
-    signal: signal ? AbortSignal.any([signal, timeout]) : timeout
-  });
+  const deliveryUrl = cloudinaryDeliveryUrl(id);
+  const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const request = () => fetch(deliveryUrl, { headers, signal: requestSignal });
+  let response;
+  try {
+    response = await request();
+  } catch (error) {
+    // Retry only a transient connection failure, under the original deadline.
+    // Aborted requests and HTTP errors must not be retried.
+    const code = error?.cause?.code || error?.code;
+    if (requestSignal.aborted || !["ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT",
+      "ECONNRESET", "EAI_AGAIN", "UND_ERR_SOCKET"].includes(code)) throw error;
+    response = await request();
+  }
   if (![200, 206, 416].includes(response.status)) {
     throw new Error("Cloudinary video delivery failed (HTTP " + response.status + ").");
   }
