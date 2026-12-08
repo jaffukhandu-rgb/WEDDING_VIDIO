@@ -3,7 +3,7 @@ import { deleteDraft, getDraft, saveDraft } from "./admin-draft-store.js";
 import { buildVideoInvitationSource, describeVideoTiming } from "./admin-video-html.js";
 import { analyzeVideoVisual } from "./video-visual-analyzer.js";
 import { findVideoBackground, isSupportedVideoDuration } from "./video-html-contract.js";
-import { isEquivalentRendererOrigin, normalizeTemplateTitle } from "./template-metadata.js";
+import { isEquivalentRendererOrigin, normalizeTemplateTitle, chooseVideoStudioTitle } from "./template-metadata.js";
 
 // Workspace handoff, mode clarity, published Video + HTML loading, and debounced
 // local autosave. Existing analysis, preview, and delivery controllers remain the
@@ -357,10 +357,13 @@ document.addEventListener("wedding:background-uploaded", event => {
   // Checkpoint the uploaded asset before generating HTML. Only switch the editor
   // after storage accepts the checkpoint, keeping the previous draft on failure.
   const ds = document.documentElement.dataset;
+  const keepTitle = Boolean(ds.editTemplateId || workspaceTitle.dataset.userEdited === "1");
+  const nextTitle = chooseVideoStudioTitle(keepTitle ? workspaceTitle.value || titleInput.value : "",
+    { displayName: event.detail.name });
   try {
     const draft = saveDraft({
       id: currentSourceAndKind().html.trim() || pendingVideoId ? null : activeDraftId,
-      html: "", title: workspaceTitle.value || titleInput.value, kind: "video",
+      html: "", title: nextTitle, kind: "video",
       templateId: ds.editTemplateId, templateRevision: ds.editTemplateRevision,
       templateCategory: category.value, videoBackgroundId: id,
       videoBackgroundUrl: API_ROOT + "/api/video-backgrounds/" + id, autoSaved: true
@@ -373,6 +376,9 @@ document.addEventListener("wedding:background-uploaded", event => {
     videoCode.value = codeInput.value = "";
     suppressAutosave = true;
     try { codeInput.dispatchEvent(new Event("input")); } finally { suppressAutosave = false; }
+    workspaceTitle.value = nextTitle;
+    if (!keepTitle) delete workspaceTitle.dataset.userEdited;
+    syncTitles(workspaceTitle);
     syncUrlParams();
     updateModeUi();
   } catch (error) {
@@ -496,7 +502,7 @@ newButton?.addEventListener("click", () => {
       workspaceTitle.value = "";
       delete workspaceTitle.dataset.userEdited;
     }
-    if (titleInput) titleInput.value = "Royal Wedding Film Invitation";
+    if (titleInput) titleInput.value = "";
     codeTab.click();
     if (videoCode) videoCode.value = "";
     clearCode?.click();
@@ -571,6 +577,10 @@ if (UUID.test(videoId || "") && !draftId) {
   pendingVideoUrl = API_ROOT + "/api/video-backgrounds/" + pendingVideoId;
   suppressAutosave = true;
   try { videoTab.click(); } finally { suppressAutosave = false; }
+  // The selected library name belongs to this new workspace, not the prior draft.
+  workspaceTitle.value = chooseVideoStudioTitle("", { displayName: params.get("videoName") });
+  delete workspaceTitle.dataset.userEdited;
+  syncTitles(workspaceTitle);
   updateModeUi();
   scheduleAutosave();
   if (flushAutosave()) void resumeGeneration();
@@ -590,7 +600,7 @@ async function resumeGeneration() {
     }); // Library handoff starts locally; enable AI and refine explicitly in the workspace.
     if (version !== workspaceVersion() || currentSourceAndKind().html.trim()) return;
     const source = buildVideoInvitationSource({
-      id: pendingVideoId, url, title: workspaceTitle?.value || titleInput?.value || "Video Invitation", visualAnalysis
+      id: pendingVideoId, url, title: chooseVideoStudioTitle(workspaceTitle?.value || titleInput?.value), visualAnalysis
     });
     if (!loadSource(source, "video", { preserveEdit: true })) return;
     dirtyForAutosave = true;

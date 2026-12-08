@@ -1,6 +1,6 @@
 import { readInventory } from "./admin-inventory-pages.js";
 import { readDrafts } from "./admin-draft-store.js";
-import { normalizeAssetDisplayName } from "./template-metadata.js";
+import { normalizeAssetDisplayName, videoAssetName, videoStudioLink } from "./template-metadata.js";
 
 const API_ROOT = (import.meta.env?.VITE_RENDER_API_URL || "http://127.0.0.1:4174").replace(/\/$/, "");
 const key = document.querySelector("#video-library-key");
@@ -48,7 +48,8 @@ async function readError(response) {
 }
 
 function resolveDisplayLabel(item, linkedTemplates, linkedDrafts) {
-  if (item.displayName) return item.displayName;
+  const savedName = videoAssetName(item);
+  if (savedName) return savedName;
   if (linkedTemplates.length) return "Video for " + linkedTemplates[0].title;
   if (linkedDrafts.length) return "Draft video · " + linkedDrafts[0].title;
   return "Background video · " + item.id.slice(0, 8);
@@ -74,7 +75,7 @@ function filteredVideos() {
     if (activeFilter === "unreferenced" && (!item.known || item.linkedTemplates.length > 0 || item.linkedDrafts.length > 0)) return false;
     if (query) {
       const hay = [
-        item.label, item.displayName || "", item.id,
+        item.label, item.displayName || "", item.originalFilename || "", item.id,
         ...item.linkedTemplates.map(t => t.title),
         ...item.linkedDrafts.map(d => d.title)
       ].join(" ").toLowerCase();
@@ -162,6 +163,9 @@ function renderVideos() {
       item.status === "ready" ? "Available" : item.status === "deleting" ? "Deletion incomplete — retry" : "Recovery needed",
       "UUID: " + item.id.slice(0, 8) + "…"
     ].join(" · ");
+    if (item.originalFilename && item.originalFilename !== item.label) {
+      text.textContent += " · Original file: " + item.originalFilename;
+    }
 
     const refsList = document.createElement("ul");
     refsList.className = "admin-meta-list";
@@ -210,7 +214,7 @@ function renderVideos() {
       const use = document.createElement("a");
       use.className = "button-link";
       use.textContent = "Use in Studio (New)";
-      use.href = "/admin.html?video=" + encodeURIComponent(item.id);
+      use.href = videoStudioLink(item.id, item);
       actions.append(use);
     }
 

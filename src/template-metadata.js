@@ -65,3 +65,36 @@ export function isEquivalentRendererOrigin(leftOrigin, rightOrigin) {
     return false;
   }
 }
+
+
+// Preserve the uploaded basename separately from an administrator's editable label.
+export function normalizeVideoFilename(value) {
+  if (typeof value !== "string") return "";
+  const name = value.split(/[\\/]/).pop().replace(/[\u0000-\u001f\u007f]/g, " ").trim();
+  if (name === "." || name === "..") return "";
+  return Array.from(name).slice(0, 255).join("");
+}
+
+export function readVideoFilenameHeader(value) {
+  if (typeof value !== "string" || value.length > 4096) return "";
+  try { return normalizeVideoFilename(decodeURIComponent(value)); }
+  catch { return ""; }
+}
+
+export function videoAssetName(asset) {
+  return normalizeAssetDisplayName(asset?.displayName, "") ||
+    normalizeVideoFilename(asset?.originalFilename);
+}
+
+export function chooseVideoStudioTitle(explicitTitle, asset) {
+  return normalizeTemplateTitle(explicitTitle, "") ||
+    normalizeTemplateTitle(videoAssetName(asset), "") || "Video Wedding Invitation";
+}
+
+// The name is a presentation hint, not an asset identifier or authorization.
+export function videoStudioLink(id, asset) {
+  const params = new URLSearchParams({ video: id });
+  const name = videoAssetName(asset);
+  if (name) params.set("videoName", name);
+  return "/admin.html?" + params.toString();
+}
