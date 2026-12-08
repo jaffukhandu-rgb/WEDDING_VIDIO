@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { eventKeys, fieldLimit, PHOTO_LIMIT, photoKey, prepareCustomerInvitation, requiredField, invitationDownloadName } from "../customer-invitation.js";
 
+import { DEFAULT_GUEST_STICKER_POSITION, validateGuestStickerPosition } from "../guest-sticker.js";
+
 const labels = { partner1: "First partner’s name", partner2: "Second partner’s name", guestName: "Guest or family name (optional)" };
 const title = key => Object.hasOwn(labels, key) ? labels[key] : key[0].toUpperCase() + key.slice(1);
 const musicTypes = ["audio/mpeg","audio/mp3","audio/mp4","audio/x-m4a","audio/wav","audio/x-wav","audio/ogg","audio/aac","audio/webm"];
@@ -61,6 +63,8 @@ export function CustomerInvitationDialog({ template, analysis, apiRoot, close })
   const [photos, setPhotos] = useState({});
   const [music, setMusic] = useState(null);
   const [preview, setPreview] = useState(null);
+  const [stickerEditor, setStickerEditor] = useState(null);
+  const previewFrame = useRef(null), pendingStickerPosition = useRef(null);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState("");
   const [error, setError] = useState("");
@@ -73,6 +77,44 @@ export function CustomerInvitationDialog({ template, analysis, apiRoot, close })
     return () => { mounted.current = false; active.current?.abort(); node.close(); };
   }, []);
   useEffect(() => () => { if (download) URL.revokeObjectURL(download); }, [download]);
+
+  useEffect(() => {
+    if (!stickerEditor) return;
+    const receivePosition = event => {
+      // The preview is sandboxed; trust only this frame, and validate the data.
+      if (event.source !== previewFrame.current?.contentWindow ||
+          event.data?.type !== "wedding:guest-sticker-position") return;
+      try { pendingStickerPosition.current = validateGuestStickerPosition(event.data.position); }
+      catch { /* Ignore invalid or unrelated messages. */ }
+    };
+    window.addEventListener("message", receivePosition);
+    return () => window.removeEventListener("message", receivePosition);
+  }, [stickerEditor]);
+
+  function openStickerEditor(position = preview?.details.guestStickerPosition ?? DEFAULT_GUEST_STICKER_POSITION) {
+    if (!preview || nativeGuest || !preview.details.guestName.trim() || busy) return;
+    try {
+      const next = { ...preview.details, guestStickerPosition: validateGuestStickerPosition(position) };
+      const html = prepareCustomerInvitation(template.html, next, preview.selected, analysis, Boolean(music), { editGuestSticker: true });
+      pendingStickerPosition.current = next.guestStickerPosition;
+      // Reset must remount the frame even when its initial HTML is unchanged.
+      setStickerEditor(previous => ({ html, revision: (previous?.revision ?? 0) + 1 }));
+      setError("");
+    } catch (err) { setError(err.message); }
+  }
+
+  function saveStickerPosition() {
+    if (!preview || !stickerEditor || busy) return;
+    try {
+      const next = { ...preview.details, guestStickerPosition: validateGuestStickerPosition(pendingStickerPosition.current) };
+      const html = prepareCustomerInvitation(template.html, next, preview.selected, analysis, Boolean(music));
+      setDetails(next);
+      setPreview({ ...preview, details: next, html });
+      setStickerEditor(null);
+      setDownload("");
+      setError("");
+    } catch (err) { setError(err.message); }
+  }
 
   function editField(key, value, eventIndex) {
     // Generated single-event boards mirror these three values in two CONFIG locations.
@@ -111,7 +153,7 @@ export function CustomerInvitationDialog({ template, analysis, apiRoot, close })
   }
 
   async function render() {
-    if (active.current || !preview) return;
+    if (active.current || !preview || stickerEditor) return;
     if (!window.isSecureContext) {
       setError("Open this invitation over HTTPS to generate a private MP4.");
       return;
@@ -190,7 +232,7 @@ export function CustomerInvitationDialog({ template, analysis, apiRoot, close })
     <form hidden={Boolean(preview)} onSubmit={prepare}>
       <fieldset disabled={busy}><legend>Personalize your invitation</legend>
         <div className="published-photo-fields">
-          {Object.entries(details).filter(([key]) => !["events","guestName","guestStickerStyle"].includes(key)).map(([key,value]) =>
+          {Object.entries(details).filter(([key]) => !["events","guestName","guestStickerStyle","guestStickerPosition"].includes(key)).map(([key,value]) =>
             <Detail key={key} name={key} value={value} change={v => editField(key,v)} />)}
           {details.events?.map((event,i) => <fieldset key={i}><legend>Event {i+1}</legend>
             {Object.entries(event).map(([key,value]) => <Detail key={key} event name={key} value={value}
@@ -205,7 +247,7 @@ export function CustomerInvitationDialog({ template, analysis, apiRoot, close })
                 <option value="ribbon">Ribbon</option>
                 <option value="label">Elegant label</option>
               </select>
-              <small>Appears at the bottom of your invitation for the first 4 seconds.</small>
+              <small>Appears for the first 4 seconds. You can move it in the preview.</small>
             </label>}
             <small>Leave the name blank for a standard invitation.</small>
           </fieldset>
@@ -216,8 +258,20 @@ export function CustomerInvitationDialog({ template, analysis, apiRoot, close })
         </div><div className="published-photo-actions"><button type="submit">{busy ? "Preparing…" : "Preview invitation"}</button></div>
       </fieldset>
     </form>
-    {preview && <><iframe title={"Invitation " + template.title} sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={preview.html} />
+    {preview && <>
+      <iframe key={stickerEditor ? "sticker-" + stickerEditor.revision : "preview"} ref={previewFrame} title={"Invitation " + template.title} sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={stickerEditor?.html || preview.html} />
+      {stickerEditor ? <>
+        <p>Drag the sticker to your preferred position, or focus it and use the arrow keys.</p>
+        <div className="published-photo-actions">
+          <button type="button" onClick={() => { setStickerEditor(null); setError(""); }}>Cancel</button>
+          <button type="button" onClick={() => openStickerEditor(DEFAULT_GUEST_STICKER_POSITION)}>Reset position</button>
+          <button type="button" onClick={saveStickerPosition}>Apply position</button>
+        </div>
+      </> : <>
       {preview.audio && <audio controls autoPlay loop src={preview.audio} aria-label="Selected soundtrack" />}
+      {!nativeGuest && preview.details.guestName.trim() && <div className="published-photo-actions">
+        <button type="button" disabled={busy} onClick={() => openStickerEditor()}>Move guest sticker</button>
+      </div>}
       <p>Check that every name and event fits before generating your MP4.{!nativeGuest && preview.details.guestName.trim() ? " Check the opening guest sticker does not cover important artwork." : ""}</p>
       <div className={"published-photo-actions" + (download ? " published-download-actions" : "")}>
         <button type="button" disabled={busy} onClick={() => { setPreview(null); setDownload(""); setError(""); }}>Edit details</button>
@@ -225,6 +279,7 @@ export function CustomerInvitationDialog({ template, analysis, apiRoot, close })
           <button type="button" disabled={busy} onClick={render}>{busy ? "Generating MP4…" : "Generate MP4"}</button>}
       </div>
       {download && <div className="published-photo-actions"><button type="button" disabled={busy} onClick={personalizeNextGuest}>Personalize for another guest</button></div>}
+      </>}
       </>}
     {progress && <p role="status">{progress}</p>}{error && <p role="alert" className="published-error">{error}</p>}
   </dialog>;
