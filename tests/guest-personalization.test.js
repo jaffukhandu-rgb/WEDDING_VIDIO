@@ -88,3 +88,26 @@ test("universal overlay retains video URL and adds no external dependencies", ()
   assert.ok(personalized.includes(video));
   assert.ok(personalized.includes("video.currentTime"));
 });
+
+test("custom sticker coordinates are validated and carried into prepared output", () => {
+  const position = {x:0.1,y:0.25};
+  const html = prepareCustomerInvitation(legacy,{guestName:"Ali",guestStickerPosition:position},{});
+  assert.ok(html.includes('"position":{"x":0.1,"y":0.25}'));
+  assert.ok(html.includes('"editing":false'));
+  assert.equal(html.replace(/<script data-wedding-guest-sticker="v1">[\s\S]*?<\/script>/,""),prepareCustomerInvitation(legacy,{},{}));
+  for (const invalid of [null,[],{x:0},{x:-1,y:0},{x:1,y:2},{x:"0",y:0},{x:NaN,y:0},{x:0,y:Infinity},{x:0,y:0,z:0}]) {
+    assert.throws(() => prepareCustomerInvitation(legacy,{guestName:"Ali",guestStickerPosition:invalid},{}));
+  }
+});
+test("editor mode is explicit and never enabled by customer details", () => {
+  const details={guestName:"Ali",guestStickerPosition:{x:1,y:0}};
+  const html=prepareCustomerInvitation(legacy,details,{},undefined,false,{editGuestSticker:true});
+  assert.ok(html.includes('"editing":true'));
+  assert.ok(prepareCustomerInvitation(legacy,details,{}).includes('"editing":false'));
+  assert.throws(()=>prepareCustomerInvitation(legacy,{...details,editGuestSticker:true},{}));
+});
+test("blank and native guests retain original presentation", () => {
+  const position={x:0,y:0};
+  assert.equal(prepareCustomerInvitation(legacy,{guestName:"",guestStickerPosition:position},{}),prepareCustomerInvitation(legacy,{},{}));
+  assert.equal(prepareCustomerInvitation(pilot,{guestName:"Ali",guestStickerPosition:position},{}),prepareCustomerInvitation(pilot,{guestName:"Ali"},{}));
+});
