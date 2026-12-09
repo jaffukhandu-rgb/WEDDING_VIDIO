@@ -1,5 +1,6 @@
 import { workspaceVersion, workspaceDocument, allowWorkspaceChange } from "./admin-workspace-version.js";
 import { findVideoBackground } from "./video-html-contract.js";
+import { readRenderDimensions } from "./render-output.js";
 
 // Admin delivery: MP4 generation and publication. No key or customer media is persisted.
 const API_ROOT = (import.meta.env.VITE_RENDER_API_URL || "http://127.0.0.1:4174").replace(/\/$/, "");
@@ -33,7 +34,7 @@ async function readApiError(response, fallback) {
   }
 }
 
-async function verifyMp4Metadata(video, url, expectedDuration) {
+async function verifyMp4Metadata(video, url, expectedDuration, dimensions) {
   await new Promise((resolve, reject) => {
     let timer;
     function cleanup() {
@@ -51,8 +52,8 @@ async function verifyMp4Metadata(video, url, expectedDuration) {
   });
   if (!Number.isFinite(video.duration) || !Number.isFinite(expectedDuration) ||
       Math.abs(video.duration - expectedDuration) > 1 ||
-      video.videoWidth !== 540 || video.videoHeight !== 960) {
-    throw new Error("MP4 dimensions or duration are incorrect. Expected 540×960 and " +
+      video.videoWidth !== dimensions.width || video.videoHeight !== dimensions.height) {
+    throw new Error("MP4 dimensions or duration are incorrect. Expected " + dimensions.width + "×" + dimensions.height + " and " +
       expectedDuration.toFixed(2) + " seconds.");
   }
 }
@@ -144,7 +145,7 @@ export function createAdminDelivery({ getState }) {
     rendering = true;
     loader.classList.remove("hide");
     showRenderProgress(0, "Preparing video renderer…");
-    exportStatus.textContent = "Rendering at 540 × 960. Duration follows the source video. Keep this tab open.";
+    exportStatus.textContent = "Rendering MP4. Duration follows the source video. Keep this tab open.";
     updateButtons();
     let progressTimer;
     let polling = false;
@@ -181,6 +182,7 @@ export function createAdminDelivery({ getState }) {
         body: JSON.stringify({ html: state.html, ...audio })
       });
       if (!response.ok) throw new Error(await readApiError(response, "MP4 rendering failed."));
+      const dimensions = readRenderDimensions(response.headers);
       const reportedDuration = response.headers.get("X-Render-Duration");
       // Old code-only renderers produced 30s clips; uploaded video templates
       // must use the new duration-aware renderer, not silently truncate.
@@ -204,7 +206,7 @@ export function createAdminDelivery({ getState }) {
       }
       const candidateUrl = URL.createObjectURL(blob);
       try {
-        await verifyMp4Metadata(exportVideo, candidateUrl, expectedDuration);
+        await verifyMp4Metadata(exportVideo, candidateUrl, expectedDuration, dimensions);
       } catch (metadataError) {
         URL.revokeObjectURL(candidateUrl);
         exportVideo.removeAttribute("src");
@@ -221,7 +223,7 @@ export function createAdminDelivery({ getState }) {
       exportDownload.href = mp4Url;
       exportDownload.download = "wedding-invitation.mp4";
       exportResult.classList.remove("hide");
-      exportStatus.textContent = "MP4 generated successfully. Play or download the video below.";
+      exportStatus.textContent = "MP4 generated successfully (" + dimensions.width + " × " + dimensions.height + "). Play or download the video below.";
       publishStatus.textContent = "MP4 header, resolution and duration checked. Review the video, then choose a category to publish.";
     } catch (error) {
       exportStatus.textContent = error instanceof Error ? error.message : "Could not connect to the MP4 renderer.";
