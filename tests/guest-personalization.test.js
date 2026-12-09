@@ -6,7 +6,13 @@ import { prepareCustomerInvitation, invitationDownloadName, fieldLimit } from ".
 import { validateTemplateSource } from "../src/admin-template-validator.js";
 
 const pilot = readFileSync(new URL("../examples/guest-personalization.html", import.meta.url), "utf8");
-const legacy = pilot.replace('  guestName: ""\n', '').replace('  message: "We look forward to celebrating with you.",', '  message: "We look forward to celebrating with you."').replace("const guest = CONFIG.guestName.trim();", "const guest = '';").replace('data-bind="guestName"', 'data-bind="message"');
+function legacyFixture(source) {
+  return source.replace(/  guestName: ""\r?\n/, "")
+    .replace('  message: "We look forward to celebrating with you.",', '  message: "We look forward to celebrating with you."')
+    .replace("const guest = CONFIG.guestName.trim();", "const guest = '';")
+    .replace('data-bind="guestName"', 'data-bind="message"');
+}
+const legacy = legacyFixture(pilot);
 function preparedConfig(html) {
   const script = /<script>([\s\S]*?)<\/script>/.exec(html)[1];
   // Execute only this known, repository-owned test fixture's CONFIG literal.
@@ -110,4 +116,17 @@ test("blank and native guests retain original presentation", () => {
   const position={x:0,y:0};
   assert.equal(prepareCustomerInvitation(legacy,{guestName:"",guestStickerPosition:position},{}),prepareCustomerInvitation(legacy,{},{}));
   assert.equal(prepareCustomerInvitation(pilot,{guestName:"Ali",guestStickerPosition:position},{}),prepareCustomerInvitation(pilot,{guestName:"Ali"},{}));
+});
+
+test("legacy guest fixture is valid with LF and Windows CRLF", () => {
+  const lf = pilot.replace(/\r\n/g, "\n");
+  for (const source of [lf, lf.replace(/\n/g, "\r\n")]) {
+    const original = legacyFixture(source);
+    assert.ok(!analyzeTemplate(original).fields.includes("guestName"));
+    assert.equal(preparedConfig(original).partner1, "Aisha");
+    const personalized = prepareCustomerInvitation(original, {guestName:"Ali", guestStickerPosition:{x:0,y:0}}, {});
+    assert.ok(personalized.includes('data-wedding-guest-sticker="v1"'));
+    assert.ok(personalized.includes('"position":{"x":0,"y":0}'));
+    assert.equal(preparedConfig(personalized).partner1, "Aisha");
+  }
 });

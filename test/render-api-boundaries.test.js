@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 test("Renderer authenticates before parsing and preserves JSON upload limits", async t => {
   const key = randomUUID();
   const child = spawn(process.execPath, [fileURLToPath(new URL("../server/render-server.js", import.meta.url))], {
-    env: { ...process.env, RENDER_PORT: "0", RENDER_HOST: "127.0.0.1", ADMIN_API_KEY: key, MONGODB_URI: "" },
+    env: { ...process.env, RENDER_PORT: "0", RENDER_HOST: "127.0.0.1", ADMIN_API_KEY: key, MONGODB_URI: "", WEDDING_FULL_HD_TURBO: "0", WEDDING_TURBO_APPROVED_HASHES: "" },
     stdio: ["ignore", "pipe", "inherit"]
   });
   const closed = once(child, "close");
@@ -61,7 +61,7 @@ test("Renderer authenticates before parsing and preserves JSON upload limits", a
 test("A timed-out render holds the slot until the original browser close settles", { timeout: 15000 }, async t => {
   const key = randomUUID();
   const child = spawn(process.execPath, [fileURLToPath(new URL("../tests/fixtures/delayed-browser-close.mjs", import.meta.url))], {
-    env: { ...process.env, RENDER_PORT: "0", RENDER_HOST: "127.0.0.1", ADMIN_API_KEY: key, MONGODB_URI: "" },
+    env: { ...process.env, RENDER_PORT: "0", RENDER_HOST: "127.0.0.1", ADMIN_API_KEY: key, MONGODB_URI: "", WEDDING_FULL_HD_TURBO: "0", WEDDING_TURBO_APPROVED_HASHES: "" },
     stdio: ["ignore", "pipe", "inherit", "ipc"]
   });
   const closed = once(child, "close");
@@ -72,7 +72,9 @@ test("A timed-out render holds the slot until the original browser close settles
   const headers = { "Content-Type": "application/json", "X-Admin-Key": key, "X-Render-Job": id };
   const render = () => fetch(root + "/api/render", { method: "POST", headers, body: JSON.stringify({ html: "<html></html>" }) });
   const progress = () => fetch(root + "/api/render/progress/" + id, { headers });
-  assert.equal((await render()).status, 500);
+  const timedOut = await render();
+  assert.equal(timedOut.status, 500);
+  assert.match((await timedOut.json()).error, /exceeded its time limit/);
   assert.equal((await progress()).status, 200);
   assert.equal((await render()).status, 429);
   const released = once(child, "message");
